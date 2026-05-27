@@ -8,11 +8,11 @@ module.exports = {
     "database": process.env.DB_NAME,
     "host": process.env.DB_HOST,
     "dialect": "postgres" , 
-    loggin: false ,
+    logging: false ,
      pool: {
-      max: 10,     
-      min: 2,    
-      acquire: 30000,
+      max: 15,     
+      min: 5,    
+      acquire: 5000,
       idle: 10000
     }
   },
@@ -22,11 +22,11 @@ module.exports = {
     "database": process.env.DB_NAME,
     "host": process.env.DB_HOST,
     "dialect": "postgres" , 
-    loggin: false ,
+    logging: false ,
      pool: {
-      max: 10,     
-      min: 2,    
-      acquire: 30000,
+      max: 30,     
+      min: 5,    
+      acquire: 5000,
       idle: 10000
     }
   },

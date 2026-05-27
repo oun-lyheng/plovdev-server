@@ -22,6 +22,7 @@ const doc = {
     {name : "Enrollment" , description : "Enrollment endpoints"} ,
     {name : "Job-board" , description : "Job board endpoints"} ,
     {name : "Admin" , description : "Admin endpoints"} ,
+    {name : "Certificates" , description : "Certificates endpoints"} ,
   ]
 };
 
