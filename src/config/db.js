@@ -9,12 +9,12 @@ module.exports = {
     "host": process.env.DB_HOST,
     "port": process.env.DB_PORT || 5432, 
     "dialect": "postgres",
-    "dialectOptions": {                   
+    "dialectOptions": process.env.DB_SSL === 'true' ? {                    
       "ssl": {
         "require": true,
         "rejectUnauthorized": false
       }
-    },
+    } : {},
     logging: false,
     pool: {
       max: 15,
@@ -31,12 +31,12 @@ module.exports = {
     "host": process.env.DB_HOST,
     "port": process.env.DB_PORT || 5432,  
     "dialect": "postgres",
-    "dialectOptions": {                    
+    "dialectOptions": process.env.DB_SSL === 'true' ? {                    
       "ssl": {
         "require": true,
         "rejectUnauthorized": false
       }
-    },
+    } : {},
     logging: false,
     pool: {
       max: 30,

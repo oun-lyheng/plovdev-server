@@ -1,6 +1,8 @@
 const { sequelize, payments, courses, Users, enrollments, course_progress, sections, lessons, admin_notifications } = require("../models");
 const { getReqTime, encodeBase64, buildPurchaseHash, buildCheckTransactionHash } = require("../utils/payment.utils");
 const AppError = require("../utils/appError");
+const sendEmail = require("../utils/sendEmail");
+const { getStudentPurchaseReceiptEmail } = require("../utils/emailTemplates");
 
 // CREATE PAYMENT
 const createPayment = async (req, res) => {
@@ -248,6 +250,19 @@ const  checkoutTransactions = async (req, res) => {
                         userId: payment.userId,
                         courseId: payment.courseId
                     }, { transaction });
+
+                    // Send email receipt to student
+                    if (user && user.email) {
+                        try {
+                            await sendEmail(
+                                user.email,
+                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                            );
+                        } catch (emailErr) {
+                            console.error("Failed to send student receipt email:", emailErr.message);
+                        }
+                    }
                 });
             }
         }
@@ -385,6 +400,19 @@ const handlePaymentWebhook = async (req, res) => {
                         userId: payment.userId,
                         courseId: payment.courseId
                     }, { transaction });
+
+                    // Send email receipt to student
+                    if (user && user.email) {
+                        try {
+                            await sendEmail(
+                                user.email,
+                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                            );
+                        } catch (emailErr) {
+                            console.error("Failed to send student receipt email:", emailErr.message);
+                        }
+                    }
                 });
             }
         }

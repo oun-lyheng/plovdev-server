@@ -38,7 +38,7 @@ const register = async (req, res) => {
     ) {
       return res.status(400).json({
         message:
-          "Weak password: at least 8 length, at least 1 uppercase and at least 1 lowercase",
+          "Weak password: at least 8 length!",
       });
     }
 
@@ -239,7 +239,7 @@ const changePassword = async (req, res) => {
     ) {
       return res.status(400).json({
         message:
-          "Weak password: at least 8 length, at least 1 uppercase and at least 1 lowercase",
+          "Weak password: at least 8 length!",
       });
     }
 
@@ -379,7 +379,7 @@ const resetPassword = async (req, res) => {
     ) {
       return res
         .status(400)
-        .json({ message: "Weak password: at least 8 characters!" });
+        .json({ message: "Weak password: at least 8 length!" });
     }
 
     let userId;

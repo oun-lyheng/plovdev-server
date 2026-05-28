@@ -1,10 +1,15 @@
-const { jobListings, courses, Users, TeacherPayout, sections, lessons, categories } = require('../models');
+const fs = require('fs');
+const path = require('path');
+const { Op } = require('sequelize');
+const { sequelize, JobListing, courses, Users, TeacherPayout, sections, lessons, categories, enrollments, payments, Certificate, user_profiles } = require('../models');
 const AppError = require('../utils/appError');
+const sendEmail = require('../utils/sendEmail');
+const { getPayoutReceiptEmail } = require('../utils/emailTemplates');
 
 // Approve Job Listing
 const approveJob = async (req, res) => {
     const { id } = req.params;
-    const job = await jobListings.findByPk(id);
+    const job = await JobListing.findByPk(id);
 
     if (!job) {
         throw new AppError('Job not found', 404);
@@ -21,7 +26,7 @@ const approveJob = async (req, res) => {
 // Reject Job Listing
 const rejectJob = async (req, res) => {
     const { id } = req.params;
-    const job = await jobListings.findByPk(id);
+    const job = await JobListing.findByPk(id);
 
     if (!job) {
         throw new AppError('Job not found', 404);
@@ -32,6 +37,308 @@ const rejectJob = async (req, res) => {
         status: 'success',
         message: 'Job rejected successfully',
         data: job
+    });
+};
+
+// Get Dashboard Statistics and Lists
+const getDashboardStats = async (req, res) => {
+    // 1. Stats Card calculations
+    const totalUsers = await Users.count();
+    const totalCourses = await courses.count();
+    
+    // Total Students = Users with role 'user' who do not have an instructor profile
+    const totalStudents = await Users.count({
+        where: {
+            role: 'user',
+            id: {
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+            }
+        }
+    });
+
+    // Total Instructors = number of profiles in user_profiles
+    const totalInstructors = await user_profiles.count();
+    
+    const revenueSum = await payments.sum('amount', { where: { status: 'APPROVED' } });
+    const totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
+    
+    const openJobs = await JobListing.count({ where: { status: 'published' } });
+
+    // 2. Fetch Lists (Top Courses, Top Instructors, Top Students)
+    const topCourses = await courses.findAll({
+        limit: 6,
+        order: [['totalStudents', 'DESC']],
+        attributes: ['id', 'title_en', 'thumbnailUrl', 'totalStudents'],
+        include: [
+            {
+                model: categories,
+                as: 'category',
+                attributes: ['id', 'name'],
+                through: { attributes: [] }
+            }
+        ]
+    });
+
+    const topInstructors = await Users.findAll({
+        where: { role: 'user' }, // The base role remains user, but they have a profile
+        attributes: [
+            'id',
+            'fullName',
+            'userName',
+            'email',
+            [
+                sequelize.literal('(SELECT COALESCE(SUM("totalStudents"), 0) FROM "courses" WHERE "courses"."teacherId" = "Users"."id")'),
+                'totalInstructorStudents'
+            ]
+        ],
+        include: [
+            {
+                model: user_profiles,
+                as: 'userProfile',
+                required: true, // Only show users who actually have an instructor profile
+                attributes: []
+            }
+        ],
+        order: [[sequelize.literal('"totalInstructorStudents"'), 'DESC']],
+        limit: 6
+    });
+
+    const topStudents = await Users.findAll({
+        where: { role: 'user' },
+        attributes: [
+            'id',
+            'fullName',
+            'userName',
+            'email',
+            [
+                sequelize.literal('(SELECT COUNT(*) FROM "enrollments" WHERE "enrollments"."userId" = "Users"."id")'),
+                'enrolledCoursesCount'
+            ],
+            [
+                sequelize.literal('(SELECT COUNT(*) FROM "certificates" WHERE "certificates"."userId" = "Users"."id")'),
+                'certificatesCount'
+            ]
+        ],
+        include: [
+            {
+                model: user_profiles,
+                as: 'userProfile',
+                required: false
+            }
+        ],
+        // A student is a user who does not have an instructor profile
+        having: sequelize.literal('"userProfile"."id" IS NULL'),
+        order: [[sequelize.literal('"enrolledCoursesCount"'), 'DESC']],
+        limit: 6,
+        subQuery: false
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Dashboard metrics and lists retrieved successfully',
+        data: {
+            stats: {
+                totalUsers,
+                totalCourses,
+                totalStudents,
+                totalInstructors,
+                totalRevenue,
+                openJobs
+            },
+            lists: {
+                topCourses,
+                topInstructors,
+                topStudents
+            }
+        }
+    });
+};
+
+// Get User List for Admin with Stats & Filters
+const getAdminUsers = async (req, res) => {
+    const { page = 1, limit = 10, search, role, status } = req.query;
+    const offset = (page - 1) * limit;
+
+    // 1. Calculate stats for the top cards
+    const totalUsers = await Users.count();
+    const totalInstructors = await user_profiles.count();
+    const totalStudents = await Users.count({
+        where: {
+            role: 'user',
+            id: {
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+            }
+        }
+    });
+    const blockedUsers = await Users.count({ where: { is_blocked: true } });
+
+    // 2. Build where clause
+    const whereClause = {};
+
+    if (search) {
+        whereClause[Op.or] = [
+            { fullName: { [Op.iLike]: `%${search}%` } },
+            { email: { [Op.iLike]: `%${search}%` } }
+        ];
+    }
+
+    if (status) {
+        if (status === 'active') {
+            whereClause.is_blocked = false;
+        } else if (status === 'blocked') {
+            whereClause.is_blocked = true;
+        }
+    }
+
+    if (role) {
+        if (role === 'admin') {
+            whereClause.role = 'admin';
+        } else if (role === 'instructor') {
+            whereClause.id = {
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+            };
+        } else if (role === 'student') {
+            whereClause.role = 'user';
+            whereClause.id = {
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+            };
+        }
+    }
+
+    const { count, rows: allUsers } = await Users.findAndCountAll({
+        where: whereClause,
+        limit: parseInt(limit),
+        offset: parseInt(offset),
+        order: [['createdAt', 'DESC']],
+        attributes: ['id', 'fullName', 'userName', 'email', 'role', 'is_active', 'is_blocked', 'createdAt'],
+        include: [
+            {
+                model: user_profiles,
+                as: 'userProfile',
+                attributes: ['id']
+            }
+        ]
+    });
+
+    // Map rows to add virtual fields (like role = 'Instructor'/'Student')
+    const mappedUsers = allUsers.map(u => {
+        let userRole = 'Student';
+        if (u.role === 'admin') {
+            userRole = 'Admin';
+        } else if (u.userProfile) {
+            userRole = 'Instructor';
+        }
+
+        return {
+            id: u.id,
+            fullName: u.fullName,
+            userName: u.userName,
+            email: u.email,
+            role: userRole,
+            is_active: u.is_active,
+            is_blocked: u.is_blocked,
+            createdAt: u.createdAt
+        };
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin users retrieved successfully',
+        data: {
+            stats: {
+                totalUsers,
+                totalStudents,
+                totalInstructors,
+                blockedUsers
+            },
+            pagination: {
+                total: count,
+                page: parseInt(page),
+                totalPages: Math.ceil(count / limit),
+                limit: parseInt(limit)
+            },
+            users: mappedUsers
+        }
+    });
+};
+
+// Toggle Block/Unblock User
+const toggleBlockUser = async (req, res) => {
+    const { id } = req.params;
+    const user = await Users.findByPk(id);
+
+    if (!user) {
+        throw new AppError('User not found', 404);
+    }
+
+    const newBlockedState = !user.is_blocked;
+    await user.update({ is_blocked: newBlockedState });
+
+    res.status(200).json({
+        status: 'success',
+        message: `User has been successfully ${newBlockedState ? 'blocked' : 'unblocked'}`,
+        data: {
+            id: user.id,
+            fullName: user.fullName,
+            is_blocked: user.is_blocked
+        }
+    });
+};
+
+// Delete User
+const deleteUser = async (req, res) => {
+    const { id } = req.params;
+    const user = await Users.findByPk(id);
+
+    if (!user) {
+        throw new AppError('User not found', 404);
+    }
+
+    await user.destroy();
+
+    res.status(200).json({
+        status: 'success',
+        message: 'User deleted successfully'
+    });
+};
+
+// Admin Create User (Add User)
+const adminCreateUser = async (req, res) => {
+    const { fullName, email, password, role } = req.body;
+
+    if (!fullName || !email || !password) {
+        throw new AppError('Please provide fullName, email and password', 400);
+    }
+
+    const existingUser = await Users.findOne({ where: { email } });
+    if (existingUser) {
+        throw new AppError('Email already in use', 400);
+    }
+
+    const bcrypt = require('bcryptjs');
+    const hashPassword = await bcrypt.hash(password, 10);
+    const { generateUsername } = require('../utils/generateForUser');
+    const userName = await generateUsername(fullName);
+
+    const user = await Users.create({
+        fullName,
+        userName,
+        email,
+        password: hashPassword,
+        role: role || 'user',
+        is_verified: true, // admin created users are auto-verified
+        auth_provider: 'local'
+    });
+
+    res.status(201).json({
+        status: 'success',
+        message: 'User created successfully',
+        data: {
+            id: user.id,
+            fullName: user.fullName,
+            email: user.email,
+            role: user.role
+        }
     });
 };
 
@@ -229,8 +536,21 @@ const approvePayout = async (req, res) => {
     // Create Then Fetch Pattern
     const updatedPayout = await TeacherPayout.findOne({
         where: { id },
-        include: [{ model: Users, as: 'teacher', attributes: ['id', 'fullName', 'userName'] }]
+        include: [{ 
+            model: Users, 
+            as: 'teacher', 
+            attributes: ['id', 'fullName', 'userName', 'email'] 
+        }]
     });
+
+    // Send email receipt to teacher
+    if (updatedPayout && updatedPayout.teacher && updatedPayout.teacher.email) {
+        await sendEmail(
+            updatedPayout.teacher.email,
+            `PlovDev - Payout Request Approved (#REQ-${updatedPayout.id})`,
+            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout)
+        );
+    }
 
     res.status(200).json({
         status: 'success',
@@ -274,7 +594,18 @@ const rejectPayout = async (req, res) => {
 const getPendingPayouts = async (req, res) => {
     const pendingPayouts = await TeacherPayout.findAll({
         where: { status: 'PENDING' },
-        include: [{ model: Users, as: 'teacher', attributes: ['id', 'fullName', 'userName'] }]
+        include: [{ 
+            model: Users, 
+            as: 'teacher', 
+            attributes: ['id', 'fullName', 'userName', 'email'],
+            include: [
+                {
+                    model: user_profiles,
+                    as: 'userProfile',
+                    attributes: ['id', 'accountName', 'accountNumber', 'khqr_url']
+                }
+            ]
+        }]
     });
 
     res.status(200).json({
@@ -284,9 +615,237 @@ const getPendingPayouts = async (req, res) => {
     });
 };
 
+// Get All Payments for Admin
+const getAdminPayments = async (req, res) => {
+    const { page = 1, limit = 10, status } = req.query;
+    const offset = (page - 1) * limit;
+
+    const whereClause = status ? { status } : {};
+
+    const { count, rows: allPayments } = await payments.findAndCountAll({
+        where: whereClause,
+        limit: parseInt(limit),
+        offset: parseInt(offset),
+        order: [['createdAt', 'DESC']],
+        include: [
+            {
+                model: Users,
+                as: 'user',
+                attributes: ['id', 'fullName', 'userName', 'email']
+            },
+            {
+                model: courses,
+                as: 'course',
+                attributes: ['id', 'title_en']
+            }
+        ]
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin payments retrieved successfully',
+        data: {
+            pagination: {
+                total: count,
+                page: parseInt(page),
+                totalPages: Math.ceil(count / limit),
+                limit: parseInt(limit)
+            },
+            payments: allPayments
+        }
+    });
+};
+
+// Get All Teacher Payout Requests with Stats & Pagination (Dashboard View)
+const getAdminPayouts = async (req, res) => {
+    const { page = 1, limit = 10, status } = req.query;
+    const offset = (page - 1) * limit;
+
+    // Get stats for top cards matching Image 6
+    const pendingRequestsCount = await TeacherPayout.count({ where: { status: 'PENDING' } });
+    
+    const amountToPaySum = await TeacherPayout.sum('netPayout', { where: { status: 'PENDING' } });
+    const amountToPay = amountToPaySum ? parseFloat(amountToPaySum) : 0.00;
+
+    const totalPaidOutSum = await TeacherPayout.sum('netPayout', { where: { status: 'APPROVED' } });
+    const totalPaidOut = totalPaidOutSum ? parseFloat(totalPaidOutSum) : 0.00;
+
+    const whereClause = status ? { status } : {};
+
+    const { count, rows: payouts } = await TeacherPayout.findAndCountAll({
+        where: whereClause,
+        limit: parseInt(limit),
+        offset: parseInt(offset),
+        order: [['createdAt', 'DESC']],
+        include: [
+            {
+                model: Users,
+                as: 'teacher',
+                attributes: ['id', 'fullName', 'userName', 'email'],
+                include: [
+                    {
+                        model: user_profiles,
+                        as: 'userProfile',
+                        attributes: ['id', 'accountName', 'accountNumber', 'khqr_url']
+                    }
+                ]
+            }
+        ]
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin payouts retrieved successfully',
+        data: {
+            stats: {
+                pendingRequests: pendingRequestsCount || 0,
+                amountToPay,
+                totalPaidOut
+            },
+            pagination: {
+                total: count,
+                page: parseInt(page),
+                totalPages: Math.ceil(count / limit),
+                limit: parseInt(limit)
+            },
+            payouts
+        }
+    });
+};
+
+// Get All Jobs for Admin Dashboard (with Stats & Pagination)
+const getAdminJobs = async (req, res) => {
+    const { page = 1, limit = 10, status } = req.query;
+    const offset = (page - 1) * limit;
+
+    // Get stats for top cards matching Image 1/3
+    const pendingHRSubmissions = await JobListing.count({ where: { status: 'pending review' } });
+    const activePublishedJobs = await JobListing.count({ where: { status: 'published' } });
+    const totalCompanies = await JobListing.count({
+        distinct: true,
+        col: 'company_name'
+    });
+
+    const whereClause = status ? { status } : {};
+
+    const { count, rows: jobs } = await JobListing.findAndCountAll({
+        where: whereClause,
+        limit: parseInt(limit),
+        offset: parseInt(offset),
+        order: [['createdAt', 'DESC']]
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin jobs retrieved successfully',
+        data: {
+            stats: {
+                pendingHRSubmissions,
+                activePublishedJobs,
+                totalCompanies
+            },
+            pagination: {
+                total: count,
+                page: parseInt(page),
+                totalPages: Math.ceil(count / limit),
+                limit: parseInt(limit)
+            },
+            jobs
+        }
+    });
+};
+
+// Get Job Details by ID for Admin Review
+const getAdminJobById = async (req, res) => {
+    const { id } = req.params;
+    const job = await JobListing.findByPk(id);
+
+    if (!job) {
+        throw new AppError('Job listing not found', 404);
+    }
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin job details retrieved successfully',
+        data: job
+    });
+};
+
+// Delete Job Post
+const deleteJob = async (req, res) => {
+    const { id } = req.params;
+    const job = await JobListing.findByPk(id);
+
+    if (!job) {
+        throw new AppError('Job listing not found', 404);
+    }
+
+    await job.destroy();
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Job listing deleted successfully'
+    });
+};
+
+const SETTINGS_FILE_PATH = path.join(__dirname, '../config/adminSettings.json');
+
+const getSettingsData = () => {
+    const defaultSettings = {
+        systemLanguage: 'English & Khmer (Default)',
+        emailNewCourse: true,
+        emailPayoutRequest: true
+    };
+    try {
+        if (!fs.existsSync(SETTINGS_FILE_PATH)) {
+            const dir = path.dirname(SETTINGS_FILE_PATH);
+            if (!fs.existsSync(dir)) {
+                fs.mkdirSync(dir, { recursive: true });
+            }
+            fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(defaultSettings, null, 2));
+            return defaultSettings;
+        }
+        const data = fs.readFileSync(SETTINGS_FILE_PATH, 'utf8');
+        return JSON.parse(data);
+    } catch (err) {
+        return defaultSettings;
+    }
+};
+
+const getAdminSettings = async (req, res) => {
+    const settings = getSettingsData();
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin settings retrieved successfully',
+        data: settings
+    });
+};
+
+const updateAdminSettings = async (req, res) => {
+    const { systemLanguage, emailNewCourse, emailPayoutRequest } = req.body;
+    const settings = getSettingsData();
+
+    if (systemLanguage !== undefined) settings.systemLanguage = systemLanguage;
+    if (emailNewCourse !== undefined) settings.emailNewCourse = !!emailNewCourse;
+    if (emailPayoutRequest !== undefined) settings.emailPayoutRequest = !!emailPayoutRequest;
+
+    fs.writeFileSync(SETTINGS_FILE_PATH, JSON.stringify(settings, null, 2));
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin settings updated successfully',
+        data: settings
+    });
+};
+
 module.exports = {
     approveJob,
     rejectJob,
+    getDashboardStats,
+    getAdminUsers,
+    toggleBlockUser,
+    deleteUser,
+    adminCreateUser,
     getAdminCourses,
     getAdminCourseById,
     approveCourse,
@@ -294,5 +853,12 @@ module.exports = {
     getPendingCourses,
     approvePayout,
     rejectPayout,
-    getPendingPayouts
+    getPendingPayouts,
+    getAdminPayments,
+    getAdminPayouts,
+    getAdminJobs,
+    getAdminJobById,
+    deleteJob,
+    getAdminSettings,
+    updateAdminSettings
 };

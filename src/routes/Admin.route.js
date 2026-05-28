@@ -4,6 +4,11 @@ const router = express.Router();
 const {
     approveJob,
     rejectJob,
+    getDashboardStats,
+    getAdminUsers,
+    toggleBlockUser,
+    deleteUser,
+    adminCreateUser,
     getAdminCourses,
     getAdminCourseById,
     approveCourse,
@@ -11,10 +16,41 @@ const {
     getPendingCourses,
     approvePayout,
     rejectPayout,
-    getPendingPayouts
+    getPendingPayouts,
+    getAdminPayments,
+    getAdminPayouts,
+    getAdminJobs,
+    getAdminJobById,
+    deleteJob,
+    getAdminSettings,
+    updateAdminSettings
 } = require('../controller/Admin.controller');
 
 const { authenticateToken: authenticate, isAdmin } = require('../middlewares/authMiddleWare');
+
+// Job Board Admin Actions
+router.get('/jobs', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminJobs);
+router.get('/jobs/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminJobById);
+router.delete('/jobs/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, deleteJob);
+
+// Teacher Payouts Listing
+router.get('/payouts', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminPayouts);
+
+// Student Payments
+router.get('/payments', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminPayments);
+
+// User Management
+router.get('/users', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminUsers);
+router.post('/users', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, adminCreateUser);
+router.patch('/users/:id/block', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, toggleBlockUser);
+router.delete('/users/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, deleteUser);
+
+// Dashboard Overview Metrics
+router.get('/dashboard', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getDashboardStats);
+
+// Admin Settings
+router.get('/settings', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminSettings);
+router.put('/settings', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, updateAdminSettings);
 
 // Job Approvals
 router.patch('/jobs/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approveJob);
