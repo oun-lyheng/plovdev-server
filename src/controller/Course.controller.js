@@ -339,6 +339,43 @@ const submitCourse = async (req, res) => {
       status : "pending review"
     })
 
+    // Send course submission email to admins if enabled
+    const fs = require('fs');
+    const path = require('path');
+    const settingsPath = path.join(__dirname, '../config/adminSettings.json');
+    let emailNewCourse = true;
+    try {
+        if (fs.existsSync(settingsPath)) {
+            const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+            emailNewCourse = settings.emailNewCourse !== false;
+        }
+    } catch (e) {
+        // default to true
+    }
+
+    if (emailNewCourse) {
+        const { Users } = require('../models');
+        const admins = await Users.findAll({ where: { role: 'admin' } });
+        const { getAdminCourseSubmissionNotificationEmail } = require('../utils/emailTemplates');
+        const sendEmail = require('../utils/sendEmail');
+        
+        const teacher = await Users.findByPk(teacherId);
+
+        for (const admin of admins) {
+            if (admin.email) {
+                try {
+                    await sendEmail(
+                        admin.email,
+                        `PlovDev Admin - New Course Submitted for Review`,
+                        getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
+                    );
+                } catch (err) {
+                    console.error("Failed to send admin course submission notification:", err.message);
+                }
+            }
+        }
+    }
+
     res.json({ message: 'Course submitted for review successfully!' })
 
   } catch (error) {

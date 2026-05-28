@@ -23,7 +23,7 @@ module.exports = {
         type: Sequelize.STRING,
         allowNull: true
       },
-      profile_publicId: {
+      profilePublicId: {
         type: Sequelize.STRING,
         allowNull: true
       },
@@ -56,7 +56,7 @@ module.exports = {
       }
     })
 
-    await queryInterface.removeColumn("teacher_profiles" , "github_url")
+    await queryInterface.removeColumn("user_profiles" , "github_url")
 
     await queryInterface.renameTable("user_profiles" ,"teacher_profiles")
 

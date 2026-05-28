@@ -7,7 +7,7 @@ module.exports = {
     `);
 
     await queryInterface.sequelize.query(`
-      UPDATE "Users" SET "role" = 'user' WHERE "role" IN ('student', 'teacher');
+      UPDATE "Users" SET "role" = 'user' WHERE "role"::text IN ('student', 'teacher');
     `);
 
     await queryInterface.sequelize.query(`

@@ -76,6 +76,9 @@ app.use('/api/v1/enrollments', enrollmentRoutes);
 const certificateRoutes = require('./src/routes/Certificate.route');
 app.use('/api/v1', certificateRoutes);
 
+const jobListingRoutes = require('./src/routes/JobListing.routes');
+app.use('/api/v1', jobListingRoutes);
+
 
 // TESTING THE BACKEND HEALTH
 app.get("/health" , (req , res) => {

@@ -13,7 +13,11 @@ module.exports = (sequelize, DataTypes) => {
       // define association here
       this.belongsTo(models.courses , {
         foreignKey : "courseId" , as : "course"
-      })
+      });
+      this.belongsTo(models.Users, {
+        foreignKey: 'userId',
+        as: 'user'
+      });
     }
   }
   payments.init({
