@@ -10,7 +10,8 @@ module.exports = (sequelize, DataTypes) => {
      * The `models/index` file will call this method automatically.
      */
     static associate(models) {
-      // define association here
+      this.belongsTo(models.QaPost, { foreignKey: 'postId', as: 'post' });
+      this.belongsTo(models.Users, { foreignKey: 'userId', as: 'user' });
     }
   }
   QaReply.init({

@@ -82,7 +82,10 @@ const createCourse = async (req, res) => {
   }
 };
 
-// UPDATE COURSE
+/**
+ * Controller to update an existing course's metadata, thumbnail, pricing, and category.
+ * If price values are not passed in the request body, they fall back to the course's current price.
+ */
 const updateCourse = async (req, res) => {
   try {
     const { courseId } = req.params;
@@ -100,9 +103,9 @@ const updateCourse = async (req, res) => {
     const { title_en, description, price, what_you_learn, original_price ,category_id} =
       req.body;
 
-    // parse to float
-    const parsedPrice = price ? parseFloat(price) : 0
-    const parsedOriginalPrice = original_price ? parseFloat(original_price) : 0
+    // parse to float (falling back to existing course price if fields are not provided in req.body)
+    const parsedPrice = price !== undefined ? (price === '' ? 0.00 : parseFloat(price)) : course.price;
+    const parsedOriginalPrice = original_price !== undefined ? (original_price === '' ? 0.00 : parseFloat(original_price)) : course.original_price;
 
     // HANDLE THUMBNAIL UPDATE
     let thumbnailUrl = course.thumbnailUrl;
@@ -312,6 +315,10 @@ const deleteCourse = async (req, res) => {
 }
 
 // PUBLISH COURSE , ADMIN APPROVE FIRST BEFORE PUBLISH THE COURSE
+/**
+ * Controller to submit a course for administrator review and approval.
+ * Validates that the course contains at least one section before updating its status.
+ */
 const submitCourse = async (req, res) => {
   try {
     const teacherId = req.user.id // declare as a teacher easy to understand
@@ -327,8 +334,8 @@ const submitCourse = async (req, res) => {
     }
 
     // VALIDATE THE SECTIONS
-    const sections = await sections.count({where : {courseId}})
-    if (sections === 0) {
+    const sectionCount = await sections.count({where : {courseId}})
+    if (sectionCount === 0) {
       return res.status(400).json({
         message : "Please add at least one section before submitting the course!"
       })

@@ -1,6 +1,7 @@
-const { format } = require("morgan");
+const { Op } = require("sequelize");
 const cloudinary = require("../config/cloudinary");
-const { Users, OtpCode, user_profiles, TeacherPayout } = require("../models");
+const { Users, OtpCode, user_profiles, TeacherPayout, courses, enrollments, payments, course_progress, LessonProgress, Certificate, sections, lessons, sequelize } = require("../models");
+const AppError = require("../utils/appError");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
@@ -173,24 +174,9 @@ const getUserProfileById = async (req, res) => {
   }
 };
 
-const getTeacherPayouts = async (req, res) => {
-  const teacherId = req.user.id;
-  const payouts = await TeacherPayout.findAll({
-    where: { teacherId },
-    order: [["createdAt", "DESC"]]
-  });
-
-  res.status(200).json({
-    status: "success",
-    message: "Teacher payouts retrieved successfully!",
-    data: payouts
-  });
-};
-
 module.exports = {
   createProfile: createUserProfile,
   updateUserProfile,
   getUserProfile,
-  getUserProfileById,
-  getTeacherPayouts
+  getUserProfileById
 };
