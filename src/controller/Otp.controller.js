@@ -43,7 +43,7 @@ const verifyOtp = async (req, res) => {
 
       // generate refresh token
     const refreshToken = jwt.sign(
-      { id  : user.id ,  role  : user.role , } ,
+      { id  : user.id ,  role  : user.role , salt: Math.random().toString() } ,
        process.env.JWT_REFRESH_SECRET , 
       {expiresIn : process.env.JWT_REFRESH_EXPIRES_IN})
 

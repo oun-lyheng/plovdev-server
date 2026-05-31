@@ -24,6 +24,14 @@ module.exports = (sequelize, DataTypes) => {
       videoUrl: {
         type: DataTypes.STRING,
         allowNull: true,
+        get() {
+          const rawValue = this.getDataValue("videoUrl");
+          if (!rawValue) return null;
+          if (rawValue.includes("/video/upload/") && !rawValue.includes("/f_auto,q_auto/")) {
+            return rawValue.replace("/video/upload/", "/video/upload/f_auto,q_auto/");
+          }
+          return rawValue;
+        }
       },
       videoPublicId: {
         type: DataTypes.STRING,

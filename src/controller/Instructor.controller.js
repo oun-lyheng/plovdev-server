@@ -998,110 +998,6 @@ const getTeacherProfile = async (req, res) => {
   });
 };
 
-/**
- * Controller to update the teacher's profile details.
- * Supports updating fullName (in Users table), bio (in user_profiles), darkMode toggle,
- * profile image upload, and changing the user's password.
- */
-const updateTeacherProfile = async (req, res) => {
-  const teacherId = req.user.id;
-  const { fullName, bio, currentPassword, newPassword, confirmPassword } = req.body;
-
-  // 1. Fetch target user and profile records
-  const user = await Users.findByPk(teacherId);
-  if (!user) {
-    throw new AppError('User not found!', 404);
-  }
-
-  let profile = await user_profiles.findOne({ where: { userId: teacherId } });
-  if (!profile) {
-    profile = await user_profiles.create({
-      userId: teacherId,
-      commissionRate: 0.40
-    });
-  }
-
-  // 2. Update user name if provided
-  if (fullName !== undefined) {
-    await user.update({ fullName });
-  }
-
-  // 4. Handle password changes if newPassword is provided
-  if (newPassword !== undefined && newPassword !== '') {
-    // A. Check for current password
-    if (!currentPassword) {
-      throw new AppError('Current password is required to change password!', 400);
-    }
-    
-    // B. Check for confirm password validation
-    if (!confirmPassword) {
-      throw new AppError('Confirm password is required!', 400);
-    }
-    
-    // C. Verify new password matches confirm password
-    if (newPassword !== confirmPassword) {
-      throw new AppError('New password and confirm password do not match!', 400);
-    }
-
-    // D. Verify the account has a password to update (checking for Google auth)
-    if (!user.password) {
-      throw new AppError('This account is registered via Google and does not have a local password!', 400);
-    }
-
-    // E. Compare current password with hashed database password
-    const bcrypt = require("bcryptjs");
-    const isMatch = await bcrypt.compare(currentPassword, user.password);
-    if (!isMatch) {
-      throw new AppError('Incorrect current password!', 400);
-    }
-
-    // F. Validate new password length (minimum 8 characters)
-    if (newPassword.length < 8) {
-      throw new AppError('New password must be at least 8 characters long!', 400);
-    }
-
-    // G. Hash new password and update in Users database table
-    const hashPassword = await bcrypt.hash(newPassword, 10);
-    await user.update({ password: hashPassword });
-  }
-
-  // 5. Handle file scan profile image upload if provided
-  let profileUrl = profile.profileUrl;
-  let profilePublicId = profile.profilePublicId;
-
-  if (req.file) {
-    // Delete old profile picture from Cloudinary
-    if (profile.profilePublicId) {
-      await cloudinary.uploader.destroy(profile.profilePublicId);
-    }
-    const result = await uploadBufferImageToCloudinary(req.file.buffer, {
-      folder: "plovdev/profiles",
-      resource_type: "image",
-      format: "webp"
-    });
-    profileUrl = result.secure_url;
-    profilePublicId = result.public_id;
-  }
-
-  // 6. Update bio and profile image attributes
-  await profile.update({
-    bio: bio !== undefined ? bio : profile.bio,
-    profileUrl,
-    profilePublicId
-  });
-
-  // 7. Send final updated teacher data to client
-  res.status(200).json({
-    status: 'success',
-    message: 'Teacher profile updated successfully',
-    data: {
-      fullName: user.fullName,
-      bio: profile.bio,
-      profileUrl: profile.profileUrl
-    }
-  });
-};
-
 module.exports = {
   getTeacherDashboard,
   getTeacherStudents,
@@ -1110,6 +1006,5 @@ module.exports = {
   replyToQuestion,
   getTeacherPayouts,
   updatePayoutDetails,
-  getTeacherProfile,
-  updateTeacherProfile
+  getTeacherProfile
 };

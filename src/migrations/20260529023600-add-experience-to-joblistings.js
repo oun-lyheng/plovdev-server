@@ -3,13 +3,19 @@
 /** @type {import('sequelize-cli').Migration} */
 module.exports = {
   async up(queryInterface, Sequelize) {
-    await queryInterface.addColumn('jobListings', 'experience', {
-      type: Sequelize.STRING,
-      allowNull: true
-    });
+    const tableInfo = await queryInterface.describeTable('jobListings');
+    if (!tableInfo.experience) {
+      await queryInterface.addColumn('jobListings', 'experience', {
+        type: Sequelize.STRING,
+        allowNull: true
+      });
+    }
   },
 
   async down(queryInterface, Sequelize) {
-    await queryInterface.removeColumn('jobListings', 'experience');
+    const tableInfo = await queryInterface.describeTable('jobListings');
+    if (tableInfo.experience) {
+      await queryInterface.removeColumn('jobListings', 'experience');
+    }
   }
 };

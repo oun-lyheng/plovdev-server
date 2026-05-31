@@ -1145,7 +1145,7 @@
         }
       }
     },
-    "/api/v1/user/profile": {
+    "/api/v1/user/me/profile": {
       "post": {
         "tags": [
           "User profile"
@@ -1163,9 +1163,7 @@
             "description": "Unauthorized"
           }
         }
-      }
-    },
-    "/api/v1/user/me/profile": {
+      },
       "put": {
         "tags": [
           "User profile"
@@ -1183,7 +1181,19 @@
             "schema": {
               "type": "object",
               "properties": {
-                "where": {
+                "fullName": {
+                  "example": "any"
+                },
+                "bio": {
+                  "example": "any"
+                },
+                "yearsExp": {
+                  "example": "any"
+                },
+                "payoutAccount": {
+                  "example": "any"
+                },
+                "github_url": {
                   "example": "any"
                 }
               }
@@ -1479,51 +1489,6 @@
             "name": "authorization",
             "in": "header",
             "type": "string"
-          }
-        ],
-        "responses": {
-          "200": {
-            "description": "OK"
-          },
-          "401": {
-            "description": "Unauthorized"
-          }
-        }
-      },
-      "put": {
-        "tags": [
-          "User profile"
-        ],
-        "description": "",
-        "parameters": [
-          {
-            "name": "authorization",
-            "in": "header",
-            "type": "string"
-          },
-          {
-            "name": "body",
-            "in": "body",
-            "schema": {
-              "type": "object",
-              "properties": {
-                "fullName": {
-                  "example": "any"
-                },
-                "bio": {
-                  "example": "any"
-                },
-                "currentPassword": {
-                  "example": "any"
-                },
-                "newPassword": {
-                  "example": "any"
-                },
-                "confirmPassword": {
-                  "example": "any"
-                }
-              }
-            }
           }
         ],
         "responses": {
