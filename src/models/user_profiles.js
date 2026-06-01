@@ -1,7 +1,7 @@
 "use strict";
-const { Model } = require("sequelize");
+const { Model, STRING } = require("sequelize");
 module.exports = (sequelize, DataTypes) => {
-  class teacher_profiles extends Model {
+  class user_profiles extends Model {
     /**
      * Helper method for defining associations.
      * This method is not a part of Sequelize lifecycle.
@@ -9,15 +9,19 @@ module.exports = (sequelize, DataTypes) => {
      */
     static associate(models) {
       // define association here
-      teacher_profiles.belongsTo(models.Users, {
+      this.belongsTo(models.Users, {
         foreignKey: "userId",
         as: "user",
       });
     }
   }
-  teacher_profiles.init(
+  user_profiles.init(
     {
       profileUrl: {
+        type: DataTypes.STRING,
+        allowNull: true,
+      },
+      profilePublicId: {
         type: DataTypes.STRING,
         allowNull: true,
       },
@@ -27,10 +31,6 @@ module.exports = (sequelize, DataTypes) => {
       },
       yearsExp: {
         type: DataTypes.INTEGER,
-        allowNull: true,
-      },
-      payoutAccount: {
-        type: DataTypes.STRING,
         allowNull: true,
       },
       commissionRate: {
@@ -48,6 +48,16 @@ module.exports = (sequelize, DataTypes) => {
         allowNull: true,
         defaultValue: 0,
       },
+      payoutAccount: DataTypes.STRING,
+      accountName: DataTypes.STRING,
+      accountNumber: DataTypes.STRING,
+      khqr_url: DataTypes.STRING,
+      khqr_publicId: DataTypes.STRING,
+      is_verified: {
+        type: DataTypes.BOOLEAN,
+        defaultValue: false,
+      },
+      github_url: DataTypes.STRING,
       userId: {
         type: DataTypes.INTEGER,
         allowNull: false,
@@ -60,8 +70,8 @@ module.exports = (sequelize, DataTypes) => {
     },
     {
       sequelize,
-      modelName: "teacher_profiles",
+      modelName: "user_profiles",
     },
   );
-  return teacher_profiles;
+  return user_profiles;
 };
