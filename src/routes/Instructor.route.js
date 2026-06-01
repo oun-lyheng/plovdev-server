@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { getTeacherDashboard, getTeacherStudents, getTeacherQuestions, getQuestionThread, replyToQuestion, getTeacherPayouts, updatePayoutDetails, getTeacherProfile } = require("../controller/Instructor.controller");
-const { authenticateToken } = require('../middlewares/authMiddleWare');
+const { authenticateToken } = require('../middlewares/authMiddleware');
 const { uploadToProfile } = require("../utils/multer");
 
 router.get('/user/teacher-dashboard', /* #swagger.tags = ['User profile'] */ authenticateToken, getTeacherDashboard);

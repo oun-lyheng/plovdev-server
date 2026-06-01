@@ -1,7 +1,7 @@
 const express = require('express');
 const router = express.Router();
 const { getMyCertificates, verifyCertificate } = require('../controller/Certificate.controller');
-const { authenticateToken } = require('../middlewares/authMiddleWare');
+const { authenticateToken } = require('../middlewares/authMiddleware');
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  CERTIFICATE ROUTES
