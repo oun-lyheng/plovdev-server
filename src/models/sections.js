@@ -14,11 +14,17 @@ module.exports = (sequelize, DataTypes) => {
       this.belongsTo(models.courses, {
         foreignKey: 'courseId',
         as: 'course'
-      })
+      });
       this.hasMany(models.lessons, {
         foreignKey: 'sectionId',
         as: 'lessons'
-      })
+      });
+      // A section can have one quiz attached to it (sectionId on Quiz table)
+      // sectionId = null on Quiz means it is a final course-level quiz (not section-level)
+      this.hasOne(models.Quiz, {
+        foreignKey: 'sectionId',
+        as: 'quiz'
+      });
     }
   }
   sections.init({

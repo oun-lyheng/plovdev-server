@@ -122,7 +122,8 @@ const attemptQuiz = async (req, res) => {
     });
 
     // Check if progress parameters reveal full course completion (100%)
-    if (progress && (progress.is_completed || parseFloat(progress.percentage) >= 1)) {
+    // NOTE: percentage is stored on a 0–100 scale, so we check >= 100 (NOT >= 1)
+    if (progress && (progress.is_completed || parseFloat(progress.percentage) >= 100)) {
       const existingCert = await Certificate.findOne({
         where: { userId, courseId: quiz.courseId },
       });
@@ -168,9 +169,67 @@ const getMyAttempts = async (req, res, next) => {
   });
 };
 
+/**
+ * Get a quiz with its questions — for students to view before attempting.
+ *
+ * SECURITY: correct_answer and explanation are deliberately excluded from this response.
+ * Students must not see answers before submitting. Grading happens server-side in attemptQuiz.
+ *
+ * Also returns the student's most recent attempt result so the frontend can show
+ * "You scored 85% — Passed" or "You scored 60% — Try again" if they've already attempted.
+ *
+ * @route  GET /quizzes/:quizId
+ * @access Private (authenticated users only)
+ */
+const getQuizById = async (req, res) => {
+  // 1. Extract the quiz ID from the route params and the student's ID from the token
+  const { quizId } = req.params;
+  const userId = req.user.id;
+
+  // 2. Find the quiz and include its questions, ordered by position
+  const quiz = await Quiz.findOne({
+    where: { id: quizId },
+    include: [
+      {
+        model: QuizQuestion,
+        as: 'questions',
+        // IMPORTANT: never expose correct_answer or explanation to the student
+        // before they submit — grading is done server-side in attemptQuiz
+        attributes: ['id', 'question', 'options', 'position'],
+        order: [['position', 'ASC']]
+      }
+    ]
+  });
+
+  // 3. If quiz not found, return 404
+  if (!quiz) {
+    throw new AppError('Quiz not found', 404);
+  }
+
+  // 4. Fetch the student's most recent attempt for this quiz (if any)
+  //    The frontend uses this to show previous score and pass/fail status
+  const lastAttempt = await QuizAttempt.findOne({
+    where: { quizId, userId },
+    order: [['attempt_at', 'DESC']],
+    attributes: ['id', 'passed', 'attempt_at']
+    // NOTE: we omit 'answers' here — no need to show submitted answers in the quiz view
+  });
+
+  // 5. Return the quiz with questions and last attempt result
+  return res.status(200).json({
+    status: 'success',
+    message: 'Quiz retrieved successfully',
+    data: {
+      quiz,
+      lastAttempt: lastAttempt || null  // null if student has never attempted this quiz
+    }
+  });
+};
+
 module.exports = {
   createQuiz,
   addQuestions,
   attemptQuiz,
   getMyAttempts,
+  getQuizById,
 };

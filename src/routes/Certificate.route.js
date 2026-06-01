@@ -1,11 +1,17 @@
 const express = require('express');
 const router = express.Router();
 const { getMyCertificates, verifyCertificate } = require('../controller/Certificate.controller');
-const { authenticateToken } = require('../middlewares/authMiddleWare'); 
+const { authenticateToken } = require('../middlewares/authMiddleWare');
 
+// ─────────────────────────────────────────────────────────────────────────────
+//  CERTIFICATE ROUTES
+// ─────────────────────────────────────────────────────────────────────────────
 
-router.get('/certificates/me', authenticateToken, /* #swagger.tags = ['Certificates'] */ getMyCertificates);
+// Get all certificates earned by the currently logged-in student (private)
+router.get('/certificates/me', /* #swagger.tags = ['Certificates'] */ authenticateToken, getMyCertificates);
 
-router.get('/certificates/verify/:verificationId', /* #swagger.tags = ['Certificates'] */ verifyCertificate);
+// Publicly verify a certificate by its unique verification UUID (no auth needed)
+// Matches the AGENTS.md spec: GET /api/v1/certificates/:verificationId
+router.get('/certificates/:verificationId', /* #swagger.tags = ['Certificates'] */ verifyCertificate);
 
 module.exports = router;

@@ -39,7 +39,15 @@ module.exports = (sequelize, DataTypes) => {
       foreignKey : "courseId" , as : "payment"
     })
 
-    
+    this.hasMany(models.Review, {
+      foreignKey: "courseId",
+      as: "reviews"
+    });
+
+    this.hasMany(models.Wishlist, {
+      foreignKey: "courseId",
+      as: "wishlist"
+    });
     }
   }
   courses.init(

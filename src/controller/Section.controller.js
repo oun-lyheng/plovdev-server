@@ -1,4 +1,4 @@
-const { sections, lessons, courses } = require('../models');
+const { sections, lessons, courses, Quiz, QuizQuestion } = require('../models');
 const cloudinary = require("../config/cloudinary")
 // CREATE SECTION FOR COURSE
 const createSection = async (req, res) => {
@@ -116,29 +116,55 @@ const deleteSection = async (req, res) => {
   }
 };
 
-// GET ALL SECTIONS WITH LESSONS FOR A COURSE
+// GET ALL SECTIONS WITH LESSONS (AND OPTIONAL SECTION QUIZ) FOR A COURSE
 const getSections = async (req, res) => {
-  try { 
+  try {
     const { courseId } = req.params;
 
+    // 1. Verify the course exists
     const course = await courses.findByPk(courseId);
     if (!course) {
       return res.status(404).json({ message: 'Course not found!' });
     }
 
+    // 2. Fetch all sections with:
+    //    - lessons (sorted by position) — for the sidebar lesson list
+    //    - quiz (if this section has one) — for the sidebar "Take Quiz" item
+    //      NOTE: correct_answer and explanation are excluded so students can't cheat
     const allSections = await sections.findAll({
       where: { courseId },
       order: [
         ['position', 'ASC'],
-        [{ model: lessons, as: 'lessons' }, 'position', 'ASC']  // ascending
+        [{ model: lessons, as: 'lessons' }, 'position', 'ASC']
       ],
-      include: [{
-        model: lessons,
-        as: 'lessons',
-        attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position']
-      }]
-    })
+      include: [
+        {
+          model: lessons,
+          as: 'lessons',
+          attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position']
+        },
+        {
+          // Include the quiz for this section (if one exists)
+          // sectionId = null means it is the final course quiz — not shown here
+          model: Quiz,
+          as: 'quiz',
+          required: false, // LEFT JOIN — sections without a quiz still appear
+          attributes: ['id', 'title'],
+          include: [
+            {
+              model: QuizQuestion,
+              as: 'questions',
+              // SECURITY: exclude correct_answer and explanation — students must not see these
+              // before submitting. They are only used server-side during grading.
+              attributes: ['id', 'question', 'options', 'position'],
+              order: [['position', 'ASC']]
+            }
+          ]
+        }
+      ]
+    });
 
+    // 3. Return sections with lessons and quiz data
     res.json({ message: 'Sections retrieved successfully!', sections: allSections });
   } catch (error) {
     res.status(500).json({ messageError: error.message });
