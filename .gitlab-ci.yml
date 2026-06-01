@@ -56,22 +56,21 @@ deploy:
   stage: deploy
   <<: *on-ec2
   script:
-    - echo " Deploying to target directory..."
+    - echo "🚀 Deploying to target directory..."
     # Copy files to the target folder as the ubuntu user
     - sudo -u ubuntu rsync -av --delete --exclude='.git' --exclude='.env' --exclude='logs' ./ "${APP_DIR}/"
 
-    # Install only production dependencies in the target folder
-    - echo " Installing production dependencies..."
-    - cd "${APP_DIR}"
-    - sudo -u ubuntu npm ci --omit=dev
-
-    # Run database migrations
-    - echo "  Running database migrations..."
-    - sudo -u ubuntu npm run migrate
-
-    # Gracefully reload the application with zero downtime
-    - echo "  Reloading PM2 cluster..."
-    - sudo -u ubuntu pm2 reload ecosystem.config.js --env production --update-env
+    # Execute installation, migration, and reload under the ubuntu user shell context
+    - |
+      sudo -u ubuntu bash -c "
+        cd '${APP_DIR}' && \
+        echo '📦 Installing production dependencies...' && \
+        npm ci --omit=dev && \
+        echo '🗄️ Running database migrations...' && \
+        npm run migrate && \
+        echo '♻️ Reloading PM2 cluster...' && \
+        pm2 reload ecosystem.config.js --env production --update-env
+      "
 
     # Wait a few seconds to let processes spawn and then verify status
     - sleep 3
@@ -83,14 +82,13 @@ deploy:
         process.stdout.write(app ? app.pm2_env.status : 'not_found');
       ")
       if [ "$STATUS" != "online" ]; then
-        echo " App is not online! Status: $STATUS"
+        echo "❌ App is not online! Status: $STATUS"
         sudo -u ubuntu pm2 logs plovdev-backend --lines 30 --nostream
         exit 1
       fi
-      echo " App is online and healthy! Status: $STATUS"
+      echo "✅ App is online and healthy! Status: $STATUS"
 
     - echo "🎉 Deployment successful!"
   environment:
     name: production
     url: http://localhost:5000  # Adjust if domain or public IP is used
-
