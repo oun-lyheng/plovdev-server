@@ -701,6 +701,38 @@ const replyToQuestion = async (req, res) => {
   // 4. Mark the parent QaPost as answered
   await post.update({ is_answered: true });
 
+  // Send email notification to student (Q&A creator)
+  const student = await Users.findByPk(post.userId);
+  if (student && student.email) {
+    try {
+      const sendEmail = require('../utils/sendEmail');
+      await sendEmail(
+        student.email,
+        `PlovDev - New Reply to Your Question on ${post.lesson?.title || 'Lesson'}`,
+        `
+        <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+          <h2 style="color: #00bcd4;">New Q&A Reply on PlovDev</h2>
+          <p>Hi <strong>${student.fullName}</strong>,</p>
+          <p>Your instructor has replied to your question on the lesson: <strong>${post.lesson?.title || 'Lesson'}</strong>.</p>
+          
+          <div style="background-color: #f9f9f9; padding: 15px; border-left: 4px solid #00bcd4; margin: 15px 0;">
+            <p style="margin: 0; color: #555; font-style: italic;">"${post.body}"</p>
+          </div>
+          
+          <p><strong>Instructor's Response:</strong></p>
+          <div style="background-color: #f1f8e9; padding: 15px; border-left: 4px solid #4caf50; margin: 15px 0;">
+            <p style="margin: 0; color: #333;">${body}</p>
+          </div>
+          
+          <p style="margin-top: 20px; font-size: 13px; color: #888;">Log in to PlovDev to view the full discussion thread.</p>
+        </div>
+        `
+      );
+    } catch (emailErr) {
+      console.error('Failed to send Q&A reply email notification to student:', emailErr.message);
+    }
+  }
+
   // 5. Fetch full reply details with user details for client-side state synchronization
   const replyDetails = await QaReply.findOne({
     where: { id: reply.id },

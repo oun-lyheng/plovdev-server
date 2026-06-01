@@ -112,7 +112,7 @@ backend/
 
 ---
 
-## Database Tables (24 tables)
+## Database Tables (25 tables)
 
 ### Group 1 — Users & Auth (4 tables)
 

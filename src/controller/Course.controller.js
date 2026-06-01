@@ -1,7 +1,9 @@
-const { Users, courses , sections , lessons ,categories  , course_categories} = require("../models");
+const { Op } = require("sequelize");
+const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments } = require("../models");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
+const jwt = require('jsonwebtoken');
 
 const cloudinary = require("../config/cloudinary");
 
@@ -175,26 +177,53 @@ const updateCourse = async (req, res) => {
 // COURSE FOR STUDENTS
 const viewCourse = async (req, res) => {
   try {
-    const { page = 1, limit = 12 } = req.query;
+    const { page = 1, limit = 12, search, categoryId, sort } = req.query;
     const offset = (page - 1) * limit;
 
+    // Build the dynamic where clause for search
+    const whereClause = { status: 'published' };
+    if (search) {
+      whereClause[Op.or] = [
+        { title_en: { [Op.iLike]: `%${search}%` } },
+        { description: { [Op.iLike]: `%${search}%` } }
+      ];
+    }
+
+    // Determine the sorting order
+    let orderClause = [['createdAt', 'DESC']]; // default sorting
+    if (sort === 'popular') {
+      orderClause = [
+        ['totalStudents', 'DESC'],
+        ['avgRating', 'DESC']
+      ];
+    } else if (sort === 'new') {
+      orderClause = [['createdAt', 'DESC']];
+    }
+
+    // Determine category model filter inclusion
+    const categoryInclude = {
+      model: categories,
+      as: 'category',
+      attributes: ['id', 'name', 'iconUrl'],
+      through: { attributes: [] }
+    };
+    if (categoryId) {
+      categoryInclude.where = { id: categoryId };
+    }
+
     const { count, rows: allCourses } = await courses.findAndCountAll({
-      where: { status: 'published' },
+      where: whereClause,
       limit: parseInt(limit),
       offset: parseInt(offset),
       distinct: true,  //  needed with include to get correct count
+      order: orderClause,
       include: [
         {
           model: Users,
           as: 'teacher',
           attributes: ['id', 'fullName', 'userName']
         },
-        {
-          model: categories,
-          as: 'category',
-          attributes: ['id', 'name', 'iconUrl'],
-          through: { attributes: [] }
-        },
+        categoryInclude,
         {
           model: sections,
           as: 'sections',
@@ -225,9 +254,126 @@ const viewCourse = async (req, res) => {
   }
 };
 
+// GET LANDING PAGE SECTIONS AND STATS
+const viewLandingPage = async (req, res) => {
+  try {
+    // 1. Get Top 4 Popular Courses (ordered by totalStudents desc, avgRating desc)
+    const popularCourses = await courses.findAll({
+      where: { status: 'published' },
+      limit: 4,
+      order: [
+        ['totalStudents', 'DESC'],
+        ['avgRating', 'DESC']
+      ],
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName']
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name', 'iconUrl'],
+          through: { attributes: [] }
+        }
+      ]
+    });
+
+    // 2. Get Top 4 New Courses (ordered by createdAt desc)
+    const newCourses = await courses.findAll({
+      where: { status: 'published' },
+      limit: 4,
+      order: [['createdAt', 'DESC']],
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName']
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name', 'iconUrl'],
+          through: { attributes: [] }
+        }
+      ]
+    });
+
+    // 3. Get platform statistics
+    // Students = Users with role 'user' who have NOT created any courses
+    const totalStudents = await Users.count({
+      where: {
+        role: 'user',
+        id: {
+          [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+        }
+      }
+    });
+
+    // Instructors = Users with role 'user' who have created courses
+    const totalInstructors = await Users.count({
+      where: {
+        role: 'user',
+        id: {
+          [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+        }
+      }
+    });
+
+    // Courses = total published courses
+    const totalCourses = await courses.count({
+      where: { status: 'published' }
+    });
+
+    // Active Jobs = total published jobs
+    const totalJobs = await JobListing.count({
+      where: { status: 'published' }
+    });
+
+    res.json({
+      status: "success",
+      message: "Landing page data retrieved successfully!",
+      data: {
+        popularCourses,
+        newCourses,
+        stats: {
+          students: totalStudents,
+          instructors: totalInstructors,
+          courses: totalCourses,
+          activeJobs: totalJobs
+        }
+      }
+    });
+
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
 const viewCourseById = async (req, res) => {
   try {
     const { courseId } = req.params;
+
+    // Check if user is logged in and enrolled
+    let isUserEnrolled = false;
+    const authHeader = req.headers.authorization;
+    if (authHeader && authHeader.startsWith('Bearer ')) {
+      const token = authHeader.split(' ')[1];
+      try {
+        const decoded = jwt.verify(token, process.env.JWT_SECRET);
+        if (decoded && decoded.id) {
+          const enrollment = await enrollments.findOne({
+            where: { userId: decoded.id, courseId }
+          });
+          if (enrollment) {
+            isUserEnrolled = true;
+          }
+        }
+      } catch (err) {
+        // Ignore invalid tokens, treat user as guest
+      }
+    }
 
     const course = await courses.findOne({
       where: { id: courseId , status : "published" },
@@ -252,10 +398,30 @@ const viewCourseById = async (req, res) => {
           include: [{
             model: lessons,
             as: 'lessons',
-            attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position'],
+            attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position', 'videoUrl', 'videoPublicId'],
             separate: true,
             order: [['position', 'ASC']]
           }]
+        },
+        {
+          model: Review,
+          as: 'reviews',
+          separate: true,
+          order: [['createdAt', 'DESC']],
+          include: [
+            {
+              model: Users,
+              as: 'user',
+              attributes: ['id', 'fullName', 'userName'],
+              include: [
+                {
+                  model: user_profiles,
+                  as: 'userProfile',
+                  attributes: ['profileUrl']
+                }
+              ]
+            }
+          ]
         }
       ]
     });
@@ -264,7 +430,27 @@ const viewCourseById = async (req, res) => {
       return res.status(404).json({ message: "Course not found!" });
     }
 
-    res.json({ message: "Course retrieved successfully!", course });
+    const courseJson = course.toJSON();
+
+    // Hide video URLs for non-free-preview lessons if the user is not enrolled
+    if (courseJson.sections) {
+      courseJson.sections.forEach(sec => {
+        if (sec.lessons) {
+          sec.lessons.forEach(les => {
+            if (!isUserEnrolled && !les.is_free_preview) {
+              les.videoUrl = null;
+              les.videoPublicId = null;
+            }
+          });
+        }
+      });
+    }
+
+    res.json({ 
+      message: "Course retrieved successfully!", 
+      course: courseJson,
+      isEnrolled: isUserEnrolled
+    });
 
   } catch (error) {
     res.status(500).json({ messageError: error.message });
@@ -529,6 +715,216 @@ const archiveCourse = async (req, res) => {
 }
 
 
+// GET LESSON Q&A POSTS FOR STUDENTS
+const getLessonQaPosts = async (req, res) => {
+  try {
+    const { lessonId } = req.params;
+
+    const qaPosts = await QaPost.findAll({
+      where: { lessonId },
+      include: [
+        {
+          model: Users,
+          as: 'user',
+          attributes: ['id', 'fullName', 'userName'],
+          include: [
+            {
+              model: user_profiles,
+              as: 'userProfile',
+              attributes: ['profileUrl']
+            }
+          ]
+        },
+        {
+          model: QaReply,
+          as: 'replies',
+          include: [
+            {
+              model: Users,
+              as: 'user',
+              attributes: ['id', 'fullName', 'userName', 'role'],
+              include: [
+                {
+                  model: user_profiles,
+                  as: 'userProfile',
+                  attributes: ['profileUrl']
+                }
+              ]
+            }
+          ]
+        }
+      ],
+      order: [
+        ['createdAt', 'ASC'],
+        [{ model: QaReply, as: 'replies' }, 'createdAt', 'ASC']
+      ]
+    });
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Lesson Q&A posts retrieved successfully.',
+      data: qaPosts
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// CREATE A Q&A POST FOR A LESSON
+const createQaPost = async (req, res) => {
+  try {
+    const { lessonId } = req.params;
+    const { body } = req.body;
+    const userId = req.user.id;
+
+    if (!body) {
+      return res.status(400).json({ message: "Question content is required!" });
+    }
+
+    const post = await QaPost.create({
+      body,
+      is_answered: false,
+      lessonId,
+      userId
+    });
+
+    // Create Then Fetch Pattern
+    const newPost = await QaPost.findOne({
+      where: { id: post.id },
+      include: [
+        {
+          model: Users,
+          as: 'user',
+          attributes: ['id', 'fullName', 'userName'],
+          include: [
+            {
+              model: user_profiles,
+              as: 'userProfile',
+              attributes: ['profileUrl']
+            }
+          ]
+        }
+      ]
+    });
+
+    res.status(201).json({
+      status: 'success',
+      message: 'Question posted successfully.',
+      data: newPost
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// REPLY TO A Q&A POST
+const createQaReply = async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const { body } = req.body;
+    const userId = req.user.id;
+
+    if (!body) {
+      return res.status(400).json({ message: "Reply body is required!" });
+    }
+
+    const post = await QaPost.findByPk(postId, {
+      include: [
+        {
+          model: lessons,
+          as: 'lesson',
+          include: [{
+            model: sections,
+            as: 'section',
+            include: [{
+              model: courses,
+              as: 'course',
+              attributes: ['id', 'teacherId']
+            }]
+          }]
+        }
+      ]
+    });
+
+    if (!post) {
+      return res.status(404).json({ message: "Q&A post not found!" });
+    }
+
+    const reply = await QaReply.create({
+      body,
+      postId,
+      userId
+    });
+
+    // If the replier is the course instructor/teacher, mark the post as answered
+    const course = post.lesson?.section?.course;
+    if (course && course.teacherId === userId) {
+      await post.update({ is_answered: true });
+    }
+
+    // Create Then Fetch Pattern
+    const newReply = await QaReply.findOne({
+      where: { id: reply.id },
+      include: [
+        {
+          model: Users,
+          as: 'user',
+          attributes: ['id', 'fullName', 'userName', 'role'],
+          include: [
+            {
+              model: user_profiles,
+              as: 'userProfile',
+              attributes: ['profileUrl']
+            }
+          ]
+        }
+      ]
+    });
+
+    // Notify the student (post creator) by email if another user (like instructor) replies
+    if (post.userId !== userId) {
+      const student = await Users.findByPk(post.userId);
+      if (student && student.email) {
+        try {
+          const sendEmail = require('../utils/sendEmail');
+          await sendEmail(
+            student.email,
+            `PlovDev - New Reply to Your Question on ${post.lesson?.title || 'Lesson'}`,
+            `
+            <div style="font-family: Arial, sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e0e0e0; border-radius: 8px;">
+              <h2 style="color: #00bcd4;">New Q&A Reply on PlovDev</h2>
+              <p>Hi <strong>${student.fullName}</strong>,</p>
+              <p>Someone has replied to your question on the lesson: <strong>${post.lesson?.title || 'Lesson'}</strong>.</p>
+              
+              <div style="background-color: #f9f9f9; padding: 15px; border-left: 4px solid #00bcd4; margin: 15px 0;">
+                <p style="margin: 0; color: #555; font-style: italic;">"${post.body}"</p>
+              </div>
+              
+              <p><strong>Response:</strong></p>
+              <div style="background-color: #f1f8e9; padding: 15px; border-left: 4px solid #4caf50; margin: 15px 0;">
+                <p style="margin: 0; color: #333;">${body}</p>
+              </div>
+              
+              <p style="margin-top: 20px; font-size: 13px; color: #888;">Log in to PlovDev to view the full discussion thread.</p>
+            </div>
+            `
+          );
+        } catch (emailErr) {
+          console.error('Failed to send Q&A reply email notification to student:', emailErr.message);
+        }
+      }
+    }
+
+    res.status(201).json({
+      status: 'success',
+      message: 'Reply posted successfully.',
+      data: newReply
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
 module.exports = {
   createCourse,
   viewCourse,
@@ -539,5 +935,9 @@ module.exports = {
   getTeacherCourses,
   getTeacherCoursesById,
   viewCourseContent,
-  archiveCourse
+  archiveCourse,
+  viewLandingPage,
+  getLessonQaPosts,
+  createQaPost,
+  createQaReply
 };

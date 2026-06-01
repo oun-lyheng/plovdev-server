@@ -83,6 +83,9 @@ app.use('/api/v1', certificateRoutes);
 const jobListingRoutes = require('./src/routes/JobListing.routes');
 app.use('/api/v1', jobListingRoutes);
 
+const favoriteRoutes = require('./src/routes/Favorite.routes');
+app.use('/api/v1', favoriteRoutes);
+
 
 // TESTING THE BACKEND HEALTH
 app.get("/health" , (req , res) => {

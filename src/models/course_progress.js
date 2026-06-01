@@ -18,9 +18,11 @@ module.exports = (sequelize, DataTypes) => {
       type: DataTypes.INTEGER,
       defaultValue: 0
     },
+    // DECIMAL(6,2) supports 0.00–100.00 (0–100 scale used throughout the app)
+    // Original DECIMAL(5,4) only went up to 9.9999 — caused DB errors at any progress > 9%
     percentage: {
-      type: DataTypes.DECIMAL(5, 4),
-      defaultValue: 0.0000,
+      type: DataTypes.DECIMAL(6, 2),
+      defaultValue: 0.00,
     },
     is_completed: {
       type: DataTypes.BOOLEAN,
