@@ -46,6 +46,9 @@ app.use('/telegram', telegramRoutes);
 const teacherRoutes = require('./src/routes/UserProfile.route');
 app.use('/api/v1', teacherRoutes);
 
+const instructorRoutes = require('./src/routes/Instructor.route');
+app.use('/api/v1', instructorRoutes);
+
 const courseRoutes = require('./src/routes/Courses.route');
 app.use('/api/v1', courseRoutes);
 

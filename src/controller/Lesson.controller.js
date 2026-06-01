@@ -86,8 +86,8 @@ const updateLesson = async (req, res) => {
     const { title, is_free_preview, position } = req.body;
     const teacherId = req.user.id;
 
-    if (!title) {
-      return res.status(400).json({ message: 'Lesson title is required!' });
+    if (title !== undefined && !title.trim()) {
+      return res.status(400).json({ message: 'Lesson title cannot be empty!' });
     }
 
     const lesson = await lessons.findOne({ where: { id: lessonId } });

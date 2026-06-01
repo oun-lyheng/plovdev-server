@@ -1,6 +1,7 @@
-const { format } = require("morgan");
+const { Op } = require("sequelize");
 const cloudinary = require("../config/cloudinary");
-const { Users, OtpCode, user_profiles, TeacherPayout } = require("../models");
+const { Users, OtpCode, user_profiles, TeacherPayout, courses, enrollments, payments, course_progress, LessonProgress, Certificate, sections, lessons, sequelize } = require("../models");
+const AppError = require("../utils/appError");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
@@ -32,7 +33,10 @@ const createUserProfile = async (req, res) => {
       const result = await uploadBufferImageToCloudinary(req.file.buffer, {
         folder: "plovdev/profiles",
         resource_type: "image",
-        format : "webp"
+        format: "webp",
+        transformation: [
+          { width: 150, height: 150, crop: "fill", gravity: "face" }
+        ]
       });
       profileUrl = result.secure_url;
       profilePublicId = result.public_id;
@@ -73,18 +77,31 @@ const createUserProfile = async (req, res) => {
 const updateUserProfile = async (req, res) => {
   try {
     const userId = req.user.id;
+    const { fullName, bio, yearsExp, payoutAccount, github_url } = req.body;
 
-    // CHECK IF PROFILE EXISTS
-    const userProfile = await user_profiles.findOne({
-      where: { userId },
-    });
-    if (!userProfile) {
-      return res.status(404).json({ message: "User profile not found!" });
+    // 1. Fetch and update the user's name if provided
+    const user = await Users.findByPk(userId);
+    if (!user) {
+      return res.status(404).json({ message: "User not found!" });
     }
 
-    const { bio, yearsExp, payoutAccount , github_url} = req.body;
+    if (fullName !== undefined) {
+      await user.update({ fullName });
+    }
 
-    // HANDLE PROFILE IMAGE UPDATE
+    // 2. Fetch or create user profile
+    let userProfile = await user_profiles.findOne({
+      where: { userId },
+    });
+    
+    if (!userProfile) {
+      userProfile = await user_profiles.create({
+        userId,
+        commissionRate: 0.40
+      });
+    }
+
+    // 3. HANDLE PROFILE IMAGE UPDATE
     let profileUrl = userProfile.profileUrl;
     let profilePublicId = userProfile.profilePublicId;
 
@@ -98,25 +115,40 @@ const updateUserProfile = async (req, res) => {
       const result = await uploadBufferImageToCloudinary(req.file.buffer, {
         folder: "plovdev/profiles",
         resource_type: "image",
-        format : "webp"
+        format: "webp",
+        transformation: [
+          { width: 150, height: 150, crop: "fill", gravity: "face" }
+        ]
       });
       profileUrl = result.secure_url;
       profilePublicId = result.public_id;
     }
 
-    // UPDATE PROFILE
+    // 4. UPDATE PROFILE
     await userProfile.update({
-      bio,
-      yearsExp,
-      payoutAccount,
+      bio: bio !== undefined ? bio : userProfile.bio,
+      yearsExp: yearsExp !== undefined ? parseInt(yearsExp) : userProfile.yearsExp,
+      payoutAccount: payoutAccount !== undefined ? payoutAccount : userProfile.payoutAccount,
       profileUrl,
       profilePublicId,
-      github_url
+      github_url: github_url !== undefined ? github_url : userProfile.github_url
+    });
+
+    // 5. Fetch updated profile with populated user details
+    const updatedProfile = await user_profiles.findOne({
+      where: { userId },
+      include: [
+        {
+          model: Users,
+          as: "user",
+          attributes: ["id", "fullName", "userName", "email", "gender", "is_verified"],
+        },
+      ],
     });
 
     res.json({
       message: "User profile updated successfully!",
-      userProfile,
+      userProfile: updatedProfile,
     });
   } catch (error) {
     res.status(500).json({ messageError: error.message });
@@ -173,24 +205,9 @@ const getUserProfileById = async (req, res) => {
   }
 };
 
-const getTeacherPayouts = async (req, res) => {
-  const teacherId = req.user.id;
-  const payouts = await TeacherPayout.findAll({
-    where: { teacherId },
-    order: [["createdAt", "DESC"]]
-  });
-
-  res.status(200).json({
-    status: "success",
-    message: "Teacher payouts retrieved successfully!",
-    data: payouts
-  });
-};
-
 module.exports = {
   createProfile: createUserProfile,
   updateUserProfile,
   getUserProfile,
-  getUserProfileById,
-  getTeacherPayouts
+  getUserProfileById
 };

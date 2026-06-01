@@ -112,7 +112,7 @@ backend/
 
 ---
 
-## Database Tables (23 tables)
+## Database Tables (24 tables)
 
 ### Group 1 — Users & Auth (4 tables)
 
@@ -204,6 +204,13 @@ id, userId, courseId, createdAt, updatedAt
 
 **JobListing**
 id, company_name, hr_name, title, emp_type, description, location, salary_min, salary_max, skills (JSONB), contact_email, apply, source, applicants, rejectedAt, publishedAt, status (pending review, published, rejected), open_positions, company_logo, expires_at, createdAt, updatedAt
+
+---
+
+### Group 7 — Admin Notifications (1 table)
+
+**admin_notifications**
+id, title, message, is_read, userId, courseId, createdAt, updatedAt
 
 ---
 

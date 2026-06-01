@@ -1,4 +1,4 @@
-const { Users, OtpCode, refreshTokens } = require("../models");
+const { Users, OtpCode, refreshTokens , user_profiles} = require("../models");
 
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
@@ -134,7 +134,7 @@ const login = async (req, res) => {
 
     // GENERATE REFRESH TOKEN
     const refreshToken = jwt.sign(
-      { id: user.id, role: user.role },
+      { id: user.id, role: user.role, salt: Math.random().toString() },
       process.env.JWT_REFRESH_SECRET,
       {
         expiresIn: process.env.JWT_REFRESH_EXPIRES_IN,
@@ -416,7 +416,7 @@ const resetPassword = async (req, res) => {
     );
 
     const newRefreshToken = jwt.sign(
-      { id: userId, role: user.role },
+      { id: userId, role: user.role, salt: Math.random().toString() },
       process.env.JWT_REFRESH_SECRET,
       { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN },
     );
@@ -494,7 +494,7 @@ const refreshTokenFunc = async (req, res) => {
         );
 
         const newRefreshToken = jwt.sign(
-          { id: decoded.id, role: decoded.role },
+          { id: decoded.id, role: decoded.role, salt: Math.random().toString() },
           process.env.JWT_REFRESH_SECRET,
           { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN },
         );
@@ -503,13 +503,6 @@ const refreshTokenFunc = async (req, res) => {
           token: newRefreshToken,
           expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
           userId: decoded.id,
-        });
-
-        res.cookie("accessToken", newAccessToken, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === "production",
-          sameSite: "lax",
-          maxAge: 15 * 60 * 1000,
         });
 
         res.cookie("refreshToken", newRefreshToken, {
@@ -535,6 +528,7 @@ const getMe = async (req, res) => {
     const user = await Users.findOne({
       where: { id: req.user.id },
       attributes: { exclude: ["password"] },
+      include : [{model : user_profiles , as : "userProfile"}]
     });
 
     if (!user) {
@@ -571,7 +565,7 @@ const loginWIthGoogle = async (req, res) => {
 
     // generate refresh token
     const refreshToken = jwt.sign(
-      { id: user.id, role: user.role },
+      { id: user.id, role: user.role, salt: Math.random().toString() },
       process.env.JWT_REFRESH_SECRET,
       {
         expiresIn: process.env.JWT_REFRESH_EXPIRES_IN,
