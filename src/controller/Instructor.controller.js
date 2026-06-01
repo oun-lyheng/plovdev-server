@@ -745,15 +745,21 @@ const replyToQuestion = async (req, res) => {
 const getTeacherPayouts = async (req, res) => {
   const teacherId = req.user.id;
 
-  // 1. Calculate Lifetime Earnings (sum of net payouts for Paid/completed payouts)
+  // 1. Calculate Lifetime Earnings (sum of net payouts for APPROVED/Paid payouts)
   const lifetimeSum = await TeacherPayout.sum('netPayout', {
-    where: { teacherId, status: 'Paid' }
+    where: { 
+      teacherId, 
+      status: { [Op.in]: ['APPROVED', 'Paid'] } 
+    }
   });
   const lifetimeEarnings = lifetimeSum ? parseFloat(lifetimeSum) : 0.00;
 
-  // 2. Calculate Next Expected Payout (sum of net payouts for Processing payouts)
+  // 2. Calculate Next Expected Payout (sum of net payouts for PENDING/Processing payouts)
   const nextSum = await TeacherPayout.sum('netPayout', {
-    where: { teacherId, status: 'Processing' }
+    where: { 
+      teacherId, 
+      status: { [Op.in]: ['PENDING', 'Processing'] } 
+    }
   });
   const nextExpectedPayout = nextSum ? parseFloat(nextSum) : 0.00;
 

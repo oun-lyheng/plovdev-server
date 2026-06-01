@@ -9,6 +9,7 @@ const cron = require('node-cron');
 const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
+const { startPayoutCron } = require('./src/utils/payoutCron');
 
 const app = express()
 app.use(express.json())
@@ -147,6 +148,9 @@ app.use((err, req, res, next) => {
     ...(process.env.NODE_ENV === "development" && { stack: err.stack })
   });
 });
+
+// Start background monthly payout scheduler
+startPayoutCron();
 
 app.listen(port, () => {
   console.log(`Running on port: ${port}`)

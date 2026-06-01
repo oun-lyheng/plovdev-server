@@ -13,6 +13,7 @@ const {
     getAdminCourseById,
     approveCourse,
     rejectCourse,
+    requestChangeCourse,
     getPendingCourses,
     approvePayout,
     rejectPayout,
@@ -27,6 +28,7 @@ const {
 } = require('../controller/Admin.controller');
 
 const { authenticateToken: authenticate, isAdmin } = require('../middlewares/authMiddleWare');
+const { uploadToProfile } = require('../utils/multer');
 
 // Job Board Admin Actions
 router.get('/jobs', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminJobs);
@@ -62,10 +64,11 @@ router.get('/courses/pending', /* #swagger.tags = ['Admin'] */ authenticate, isA
 router.get('/courses/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminCourseById);
 router.patch('/courses/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approveCourse);
 router.patch('/courses/:id/reject', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, rejectCourse);
+router.patch('/courses/:id/request-change', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, requestChangeCourse);
 
 // Payout Approvals
 router.get('/payouts/pending', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getPendingPayouts);
-router.patch('/payouts/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approvePayout);
+router.patch('/payouts/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, uploadToProfile.single('receipt'), approvePayout);
 router.patch('/payouts/:id/reject', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, rejectPayout);
 
 module.exports = router;

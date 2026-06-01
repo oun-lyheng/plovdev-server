@@ -5,6 +5,7 @@ const { sequelize, JobListing, courses, Users, TeacherPayout, sections, lessons,
 const AppError = require('../utils/appError');
 const sendEmail = require('../utils/sendEmail');
 const { getPayoutReceiptEmail } = require('../utils/emailTemplates');
+const { uploadBufferImageToCloudinary } = require('../utils/uploadToCloudinary');
 
 // Approve Job Listing
 const approveJob = async (req, res) => {
@@ -46,18 +47,24 @@ const getDashboardStats = async (req, res) => {
     const totalUsers = await Users.count();
     const totalCourses = await courses.count();
     
-    // Total Students = Users with role 'user' who do not have an instructor profile
+    // Total Students = Users with role 'user' who have NOT created any courses
     const totalStudents = await Users.count({
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
             }
         }
     });
 
-    // Total Instructors = number of profiles in user_profiles
-    const totalInstructors = await user_profiles.count();
+    // Total Instructors = Users who have created courses (teacherId in courses table)
+    const totalInstructors = await Users.count({
+        where: {
+            id: {
+                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+            }
+        }
+    });
     
     const revenueSum = await payments.sum('amount', { where: { status: 'APPROVED' } });
     const totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
@@ -80,7 +87,12 @@ const getDashboardStats = async (req, res) => {
     });
 
     const topInstructors = await Users.findAll({
-        where: { role: 'user' }, // The base role remains user, but they have a profile
+        where: {
+            role: 'user',
+            id: {
+                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+            }
+        },
         attributes: [
             'id',
             'fullName',
@@ -95,8 +107,8 @@ const getDashboardStats = async (req, res) => {
             {
                 model: user_profiles,
                 as: 'userProfile',
-                required: true, // Only show users who actually have an instructor profile
-                attributes: []
+                required: false,
+                attributes: ['profileUrl']
             }
         ],
         order: [[sequelize.literal('"totalInstructorStudents"'), 'DESC']],
@@ -104,7 +116,12 @@ const getDashboardStats = async (req, res) => {
     });
 
     const topStudents = await Users.findAll({
-        where: { role: 'user' },
+        where: {
+            role: 'user',
+            id: {
+                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+            }
+        },
         attributes: [
             'id',
             'fullName',
@@ -123,11 +140,10 @@ const getDashboardStats = async (req, res) => {
             {
                 model: user_profiles,
                 as: 'userProfile',
-                required: false
+                required: false,
+                attributes: ['profileUrl']
             }
         ],
-        // A student is a user who does not have an instructor profile
-        having: sequelize.literal('"userProfile"."id" IS NULL'),
         order: [[sequelize.literal('"enrolledCoursesCount"'), 'DESC']],
         limit: 6,
         subQuery: false
@@ -161,12 +177,18 @@ const getAdminUsers = async (req, res) => {
 
     // 1. Calculate stats for the top cards
     const totalUsers = await Users.count();
-    const totalInstructors = await user_profiles.count();
+    const totalInstructors = await Users.count({
+        where: {
+            id: {
+                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+            }
+        }
+    });
     const totalStudents = await Users.count({
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
             }
         }
     });
@@ -195,12 +217,12 @@ const getAdminUsers = async (req, res) => {
             whereClause.role = 'admin';
         } else if (role === 'instructor') {
             whereClause.id = {
-                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
             };
         } else if (role === 'student') {
             whereClause.role = 'user';
             whereClause.id = {
-                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles")')
+                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
             };
         }
     }
@@ -215,17 +237,25 @@ const getAdminUsers = async (req, res) => {
             {
                 model: user_profiles,
                 as: 'userProfile',
-                attributes: ['id']
+                attributes: ['id', 'profileUrl']
             }
         ]
     });
+
+    // Fetch all unique teacherIds to map user roles correctly in memory
+    const teacherCourses = await courses.findAll({
+        attributes: ['teacherId'],
+        group: ['teacherId'],
+        raw: true
+    });
+    const teacherIdsSet = new Set(teacherCourses.map(c => c.teacherId));
 
     // Map rows to add virtual fields (like role = 'Instructor'/'Student')
     const mappedUsers = allUsers.map(u => {
         let userRole = 'Student';
         if (u.role === 'admin') {
             userRole = 'Admin';
-        } else if (u.userProfile) {
+        } else if (teacherIdsSet.has(u.id)) {
             userRole = 'Instructor';
         }
 
@@ -234,6 +264,7 @@ const getAdminUsers = async (req, res) => {
             fullName: u.fullName,
             userName: u.userName,
             email: u.email,
+            profileUrl: u.userProfile?.profileUrl || null,
             role: userRole,
             is_active: u.is_active,
             is_blocked: u.is_blocked,
@@ -344,17 +375,48 @@ const adminCreateUser = async (req, res) => {
 
 // Get All Courses for Admin Dashboard (with Stats & Pagination)
 const getAdminCourses = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search, categoryId, priceType } = req.query;
     const offset = (page - 1) * limit;
 
-    const whereClause = status ? { status } : {};
+    // 1. Build where clause
+    const whereClause = {};
 
-    // Get stats for dashboard top cards
+    if (status) {
+        whereClause.status = status;
+    }
+
+    if (categoryId) {
+        whereClause.id = {
+            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parseInt(categoryId)})`)
+        };
+    }
+
+    if (priceType) {
+        if (priceType === 'free') {
+            whereClause.price = 0;
+        } else if (priceType === 'paid') {
+            whereClause.price = { [Op.gt]: 0 };
+        }
+    }
+
+    if (search) {
+        whereClause[Op.or] = [
+            { title_en: { [Op.iLike]: `%${search}%` } },
+            {
+                teacherId: {
+                    [Op.in]: sequelize.literal(`(SELECT "id" FROM "Users" WHERE "fullName" ILIKE '%${search}%' OR "email" ILIKE '%${search}%')`)
+                }
+            }
+        ];
+    }
+
+    // 2. Get stats for dashboard top cards
     const totalCourses = await courses.count();
     const publishedCourses = await courses.count({ where: { status: 'published' } });
     const pendingCourses = await courses.count({ where: { status: 'pending review' } });
     const archivedCourses = await courses.count({ where: { status: 'archived' } });
 
+    // 3. Query all courses with pagination and associations
     const { count, rows: allCourses } = await courses.findAndCountAll({
         where: whereClause,
         limit: parseInt(limit),
@@ -365,7 +427,14 @@ const getAdminCourses = async (req, res) => {
             {
                 model: Users,
                 as: 'teacher',
-                attributes: ['id', 'fullName', 'userName', 'email']
+                attributes: ['id', 'fullName', 'userName', 'email'],
+                include: [
+                    {
+                        model: user_profiles,
+                        as: 'userProfile',
+                        attributes: ['profileUrl']
+                    }
+                ]
             },
             {
                 model: categories,
@@ -498,6 +567,36 @@ const rejectCourse = async (req, res) => {
     });
 };
 
+// Request Changes for Submitted Course
+const requestChangeCourse = async (req, res) => {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    if (!reason) {
+        throw new AppError('Change request reason is required', 400);
+    }
+
+    const course = await courses.findByPk(id);
+
+    if (!course) {
+        throw new AppError('Course not found', 404);
+    }
+
+    await course.update({ status: 'rejected', rejected_reason: `Change Request: ${reason}` });
+
+    // Create Then Fetch Pattern
+    const updatedCourse = await courses.findOne({
+        where: { id },
+        include: [{ model: Users, as: 'teacher', attributes: ['id', 'fullName', 'userName'] }]
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Course change request submitted successfully',
+        data: updatedCourse
+    });
+};
+
 // Get All Courses Pending Review
 const getPendingCourses = async (req, res) => {
     const pendingCourses = await courses.findAll({
@@ -515,7 +614,15 @@ const getPendingCourses = async (req, res) => {
 // Approve Teacher Payout
 const approvePayout = async (req, res) => {
     const { id } = req.params;
-    const { receipt_url } = req.body;
+    let receiptUrl = req.body.receipt_url;
+
+    // Check if a transaction image receipt was uploaded via multipart/form-data
+    if (req.file) {
+        const uploadResult = await uploadBufferImageToCloudinary(req.file.buffer, {
+            folder: "plovdev/payouts"
+        });
+        receiptUrl = uploadResult.secure_url;
+    }
 
     const payout = await TeacherPayout.findByPk(id);
 
@@ -530,7 +637,7 @@ const approvePayout = async (req, res) => {
     await payout.update({
         status: 'APPROVED',
         paidAt: new Date(),
-        receipt_url: receipt_url || null
+        receipt_url: receiptUrl || null
     });
 
     // Create Then Fetch Pattern
@@ -686,12 +793,55 @@ const getAdminPayouts = async (req, res) => {
                     {
                         model: user_profiles,
                         as: 'userProfile',
-                        attributes: ['id', 'accountName', 'accountNumber', 'khqr_url']
+                        attributes: ['id', 'accountName', 'accountNumber', 'khqr_url', 'profileUrl']
                     }
                 ]
             }
         ]
     });
+
+    // Dynamically calculate and attach the teacher's pending/unpaid balance for each payout row
+    const payoutsWithDetails = [];
+    for (const payout of payouts) {
+        const payoutJson = payout.toJSON();
+        if (payoutJson.teacher) {
+            const teacherId = payoutJson.teacher.id;
+
+            // 1. Get all courses owned by this teacher
+            const teacherCourses = await courses.findAll({
+                where: { teacherId },
+                attributes: ['id']
+            });
+            const courseIds = teacherCourses.map(c => c.id);
+
+            let totalEarned = 0;
+            if (courseIds.length > 0) {
+                // Sum approved payout revenue generated by all courses of this teacher
+                const totalEarnedSum = await payments.sum('teacherPayout', {
+                    where: {
+                        courseId: { [Op.in]: courseIds },
+                        status: 'APPROVED'
+                    }
+                });
+                totalEarned = totalEarnedSum ? parseFloat(totalEarnedSum) : 0.00;
+            }
+
+            // 2. Sum approved payouts that have already been paid out to this teacher
+            const totalApprovedPayoutsSum = await TeacherPayout.sum('netPayout', {
+                where: {
+                    teacherId,
+                    status: 'APPROVED'
+                }
+            });
+            const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
+
+            // Balance is the teacher's net earnings minus approved payouts
+            payoutJson.teacher.balance = Math.max(0, totalEarned - totalApprovedPayouts);
+        } else {
+            payoutJson.teacher = { balance: 0.00 };
+        }
+        payoutsWithDetails.push(payoutJson);
+    }
 
     res.status(200).json({
         status: 'success',
@@ -708,7 +858,7 @@ const getAdminPayouts = async (req, res) => {
                 totalPages: Math.ceil(count / limit),
                 limit: parseInt(limit)
             },
-            payouts
+            payouts: payoutsWithDetails
         }
     });
 };
@@ -850,6 +1000,7 @@ module.exports = {
     getAdminCourseById,
     approveCourse,
     rejectCourse,
+    requestChangeCourse,
     getPendingCourses,
     approvePayout,
     rejectPayout,
