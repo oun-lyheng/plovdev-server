@@ -8,7 +8,7 @@ const {
   getFavoriteJobs
 } = require('../controller/Favorite.controller');
 
-const { authenticateToken } = require('../middlewares/authMiddleWare');
+const { authenticateToken } = require('../middlewares/authMiddleware');
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  FAVORITE COURSES (Wishlist)

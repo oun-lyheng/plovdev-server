@@ -27,7 +27,7 @@ const {
     updateAdminSettings
 } = require('../controller/Admin.controller');
 
-const { authenticateToken: authenticate, isAdmin } = require('../middlewares/authMiddleWare');
+const { authenticateToken: authenticate, isAdmin } = require('../middlewares/authMiddleware');
 const { uploadToProfile } = require('../utils/multer');
 
 // Job Board Admin Actions
