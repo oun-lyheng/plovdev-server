@@ -16,7 +16,7 @@ app.use(express.json())
 app.use(morgan('dev'));
 app.use(passport.initialize())
 app.use(cookieParser()); 
-const port = 3000
+const port = process.env.PORT || 3000;
 
 app.use(cors({
   origin: [process.env.FRONTEND_URL , process.env.NGROK_URL] ,
