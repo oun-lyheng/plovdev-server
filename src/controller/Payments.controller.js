@@ -77,6 +77,9 @@ const createPayment = async (req, res) => {
 
     // convert items to base64
     const paywayItems = encodeBase64(paywayItemsJson);
+    const encodedReturnUrl = encodeBase64(
+      `${process.env.BACKEND_URL}/payment/webhook`,
+    );
 
     // return data
     const paymentPayload = {
@@ -93,7 +96,7 @@ const createPayment = async (req, res) => {
         view_type: "popup",
         payment_option: "card",
         shipping: "",
-        return_url: "",
+        return_url: encodedReturnUrl,
         cancel_url: `${process.env.FRONTEND_URL}`,
         continue_success_url: `${process.env.FRONTEND_URL}`,
         currency: "USD",

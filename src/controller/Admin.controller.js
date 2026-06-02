@@ -619,7 +619,8 @@ const approvePayout = async (req, res) => {
     // Check if a transaction image receipt was uploaded via multipart/form-data
     if (req.file) {
         const uploadResult = await uploadBufferImageToCloudinary(req.file.buffer, {
-            folder: "plovdev/payouts"
+            folder: "plovdev/payouts",
+            format: "webp"
         });
         receiptUrl = uploadResult.secure_url;
     }
