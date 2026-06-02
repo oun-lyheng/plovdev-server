@@ -78,7 +78,7 @@ const createUserProfile = async (req, res) => {
 const updateUserProfile = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { fullName, bio, yearsExp, payoutAccount, github_url } = req.body;
+    const { fullName, userName, gender, phoneNumber, bio, yearsExp, payoutAccount, github_url } = req.body;
 
     // 1. Fetch and update the user's name if provided
     const user = await Users.findByPk(userId);
@@ -86,8 +86,27 @@ const updateUserProfile = async (req, res) => {
       return res.status(404).json({ message: "User not found!" });
     }
 
+    if (userName !== undefined && userName !== user.userName) {
+      // Check if username is already taken by another user
+      const existingUser = await Users.findOne({
+        where: { userName, id: { [Op.ne]: userId } }
+      });
+      if (existingUser) {
+        return res.status(400).json({ message: "Username is already taken!" });
+      }
+      await user.update({ userName });
+    }
+
     if (fullName !== undefined) {
       await user.update({ fullName });
+    }
+
+    if (gender !== undefined) {
+      await user.update({ gender });
+    }
+
+    if (phoneNumber !== undefined) {
+      await user.update({ phoneNumber });
     }
 
     // 2. Fetch or create user profile
@@ -143,7 +162,7 @@ const updateUserProfile = async (req, res) => {
         {
           model: Users,
           as: "user",
-          attributes: ["id", "fullName", "userName", "email", "gender", "is_verified"],
+          attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified"],
         },
       ],
     });
@@ -168,7 +187,7 @@ const getUserProfile = async (req, res) => {
         {
           model: Users,
           as: "user",
-          attributes: ["id", "userName", "email", "gender", "is_verified"],
+          attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified"],
         },
       ],
     });

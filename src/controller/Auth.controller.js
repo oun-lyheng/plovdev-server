@@ -1,4 +1,5 @@
-const { Users, OtpCode, refreshTokens , user_profiles} = require("../models");
+const db = require("../models");
+const { Users, OtpCode, refreshTokens , user_profiles} = db;
 
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
@@ -541,6 +542,137 @@ const getMe = async (req, res) => {
   }
 };
 
+// WITHDRAW (DELETE OWN ACCOUNT)
+const withdraw = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    const { password } = req.body;
+
+    const user = await Users.findByPk(userId);
+    if (!user) {
+      return res.status(404).json({ message: "User not found!" });
+    }
+
+    if (user.auth_provider === "local") {
+      if (!password) {
+        return res.status(400).json({ message: "Please provide your current password to confirm account withdrawal." });
+      }
+      const isMatch = await bcrypt.compare(password, user.password);
+      if (!isMatch) {
+        return res.status(401).json({ message: "Incorrect password! Withdrawal cancelled." });
+      }
+    }
+
+    // Cascade delete user profile and all associated entries inside a transaction
+    await db.sequelize.transaction(async (t) => {
+      // 1. Get course IDs for courses owned by this user
+      const courses = await db.courses.findAll({ where: { teacherId: userId }, transaction: t });
+      const courseIds = courses.map(c => c.id);
+
+      if (courseIds.length > 0) {
+        // Get section IDs
+        const sections = await db.sections.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        const sectionIds = sections.map(s => s.id);
+
+        if (sectionIds.length > 0) {
+          // Get lesson IDs
+          const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
+          const lessonIds = lessons.map(l => l.id);
+
+          if (lessonIds.length > 0) {
+            // Delete lesson progress
+            await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+            
+            // Get QA posts
+            const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+            const qapostIds = qaposts.map(q => q.id);
+            if (qapostIds.length > 0) {
+              await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
+              await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+            }
+
+            // Delete lessons
+            await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
+          }
+
+          // Delete sections
+          await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
+        }
+
+        // Get quizzes in these courses
+        const quizzes = await db.Quiz.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        const quizIds = quizzes.map(q => q.id);
+        if (quizIds.length > 0) {
+          await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+          await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+          await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
+        }
+
+        // Delete course associations
+        await db.course_categories.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        await db.enrollments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        await db.course_progress.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        await db.payments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        await db.Review.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        await db.Wishlist.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        if (db.Certificate) {
+          await db.Certificate.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        }
+        if (db.admin_notifications) {
+          await db.admin_notifications.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        }
+
+        // Delete courses
+        await db.courses.destroy({ where: { id: { [Op.in]: courseIds } }, transaction: t });
+      }
+
+      // 2. Delete all records directly referencing userId
+      await db.user_profiles.destroy({ where: { userId }, transaction: t });
+      await db.OtpCode.destroy({ where: { userId }, transaction: t });
+      await db.refreshTokens.destroy({ where: { userId }, transaction: t });
+      await db.enrollments.destroy({ where: { userId }, transaction: t });
+      await db.course_progress.destroy({ where: { userId }, transaction: t });
+      await db.payments.destroy({ where: { userId }, transaction: t });
+      await db.Review.destroy({ where: { userId }, transaction: t });
+      await db.FavoriteJob.destroy({ where: { userId }, transaction: t });
+      await db.Wishlist.destroy({ where: { userId }, transaction: t });
+      await db.QaReply.destroy({ where: { userId }, transaction: t });
+      await db.QaPost.destroy({ where: { userId }, transaction: t });
+      await db.QuizAttempt.destroy({ where: { userId }, transaction: t });
+      
+      if (db.Certificate) {
+        await db.Certificate.destroy({ where: { userId }, transaction: t });
+      }
+      if (db.admin_notifications) {
+        await db.admin_notifications.destroy({ where: { userId }, transaction: t });
+      }
+      if (db.TeacherPayout) {
+        await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
+      }
+
+      // 3. Delete the user
+      await db.Users.destroy({ where: { id: userId }, transaction: t });
+    });
+
+    // Clear session cookies
+    res.clearCookie("refreshToken", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+    });
+
+    res.clearCookie("accessToken", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+    });
+
+    res.json({ message: "Your account has been successfully deleted. We are sorry to see you go!" });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
 // LOGIN WITH GOOGLE
 const loginWIthGoogle = async (req, res) => {
   try {
@@ -604,4 +736,5 @@ module.exports = {
   verifyForgotOtp,
   resetPassword,
   loginWIthGoogle,
+  withdraw,
 };

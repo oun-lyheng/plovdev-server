@@ -123,33 +123,7 @@ const resendOtp = async (req, res) => {
   }
 }
 
-const viewOtpTable = async (req, res) => {
-  try {
-     const {userId } = req.body ;
-
-     const userWithOtp  = await OtpCode.findOne({where : {userId  : userId } , include : [{
-      model : Users , as : "user" , attributes : ["fullName" , "email"]
-     }] } )
-
-     if (!userWithOtp) {
-      return res.status(404).json({
-        message : "User not found!"
-      })
-     }
-
-     res.json({
-      message : "User with Otp code:" , 
-      user : userWithOtp
-     })
-  } catch (error) {
-    res.status(500).json({
-      messageError : error.message
-    })
-  }
-}
-
 module.exports = {
   verifyOtp,
-  resendOtp,
-  viewOtpTable
+  resendOtp
 }

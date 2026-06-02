@@ -1,7 +1,7 @@
 const jwt = require("jsonwebtoken");
 const enrollments = require("../models/enrollments");
 
-const authenticateToken = (req, res, next) => {
+const authenticateToken = async (req, res, next) => {
   try {
     const authHeader = req.headers["authorization"];
 
@@ -21,8 +21,23 @@ const authenticateToken = (req, res, next) => {
       return res.status(401).json({ message: "Invalid token!" });
     }
 
+    const { Users } = require("../models");
+    const user = await Users.findByPk(decoded.id, {
+      attributes: ["is_active", "is_blocked", "role"]
+    });
 
-    req.user = decoded; // Attach user info to request
+    if (!user) {
+      return res.status(401).json({ message: "User not found!" });
+    }
+
+    if (!user.is_active || user.is_blocked) {
+      return res.status(403).json({ message: "Your account has been suspended!" });
+    }
+
+    req.user = {
+      id: decoded.id,
+      role: user.role
+    }; // Attach user info to request
     next();
   } catch (error) {
     return res
