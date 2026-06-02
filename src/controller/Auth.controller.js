@@ -312,7 +312,6 @@ const forgotPassword = async (req, res) => {
 
     res.json({
       message: "If that email is registered, you will receive a password reset code shortly.",
-      userId: user.id,
     });
   } catch (error) {
     res.status(500).json({ message: "Internal server error" });
@@ -322,13 +321,18 @@ const forgotPassword = async (req, res) => {
 // ─── VERIFY FORGOT OTP ────────────────────────────────────────────────────────
 const verifyForgotOtp = async (req, res) => {
   try {
-    const { userId, code } = req.body;
+    const { email, code } = req.body;
 
-    if (!userId || !code) {
-      return res.status(400).json({ message: "Please provide userId and code!" });
+    if (!email || !code) {
+      return res.status(400).json({ message: "Please provide email and code!" });
     }
 
-    const otp = await OtpCode.findOne({ where: { userId, code, is_used: false } });
+    const user = await Users.findOne({ where: { email } });
+    if (!user) {
+      return res.status(400).json({ message: "Invalid OTP code!" });
+    }
+
+    const otp = await OtpCode.findOne({ where: { userId: user.id, code, is_used: false } });
 
     if (!otp) {
       return res.status(400).json({ message: "Invalid OTP code!" });
@@ -342,7 +346,7 @@ const verifyForgotOtp = async (req, res) => {
 
     // Use a SEPARATE secret for reset tokens (S-01 fix)
     const resetToken = jwt.sign(
-      { userId },
+      { userId: user.id },
       process.env.JWT_RESET_SECRET,
       { expiresIn: "15m" }
     );
