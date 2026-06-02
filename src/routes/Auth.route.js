@@ -1,36 +1,60 @@
 const express = require('express');
 const router = express.Router();
-const { register , login , logout , refreshTokenFunc , getMe , forgotPassword , verifyForgotOtp , resetPassword , changePassword , loginWIthGoogle, withdraw} = require('../controller/Auth.controller');
+const {
+  register,
+  login,
+  logout,
+  refreshTokenFunc,
+  getMe,
+  forgotPassword,
+  verifyForgotOtp,
+  resetPassword,
+  changePassword,
+  loginWIthGoogle,
+  getOAuthToken,
+  withdraw,
+} = require('../controller/Auth.controller');
 const { loginLimiter, authLimiter, otpVerificationLimiter } = require('../middlewares/rateLimits');
 const { authenticateToken } = require('../middlewares/authMiddleware');
 const passport = require('passport');
 
-router.post('/auth/register', /* #swagger.tags = ['Auth'] */ authLimiter, register);
-router.post('/auth/refreshtoken',  /* #swagger.tags = ['Auth'] */  refreshTokenFunc);
-router.post('/auth/login',  /* #swagger.tags = ['Auth'] */  loginLimiter , login);
-router.post('/auth/logout',  /* #swagger.tags = ['Auth'] */    logout);
-router.get('/users/me'  /* #swagger.tags = ['Auth'] */, authenticateToken , getMe);
-router.delete('/auth/withdraw', /* #swagger.tags = ['Auth'] */ authenticateToken, withdraw);
+// ─── Auth Routes ───────────────────────────────────────────────────────────────
+router.post('/auth/register', /* #swagger.tags = ['Auth'] */    authLimiter, register);
+router.post('/auth/login',    /* #swagger.tags = ['Auth'] */    loginLimiter, login);
+router.post('/auth/logout',   /* #swagger.tags = ['Auth'] */    authenticateToken, logout); // protected
+router.post('/auth/refreshtoken', /* #swagger.tags = ['Auth'] */ refreshTokenFunc);
 
-// LOGIN WITH GOOGLE
-router.get('/auth/google',  /* #swagger.tags = ['Auth'] */
-  passport.authenticate('google', { 
-    scope: ['profile', 'email'] 
+router.get('/users/me', /* #swagger.tags = ['Auth'] */          authenticateToken, getMe);
+router.delete('/auth/withdraw', /* #swagger.tags = ['Auth'] */  authenticateToken, withdraw);
+
+// ─── Password Management ───────────────────────────────────────────────────────
+router.post('/auth/change-password',    /* #swagger.tags = ['Auth'] */ authenticateToken, changePassword);
+router.post('/auth/forgot-password',    /* #swagger.tags = ['Auth'] */ authLimiter, forgotPassword);
+router.post('/auth/verify-forgot-otp',  /* #swagger.tags = ['Auth'] */ otpVerificationLimiter, verifyForgotOtp);
+router.post('/auth/reset-password',     /* #swagger.tags = ['Auth'] */ resetPassword);
+
+// ─── Google OAuth ──────────────────────────────────────────────────────────────
+router.get('/auth/google', /* #swagger.tags = ['Auth'] */
+  passport.authenticate('google', {
+    scope: ['profile', 'email'],
   })
-)
+);
 
-router.get('/auth/google/callback',  /* #swagger.tags = ['Auth'] */
-  passport.authenticate('google', { 
+router.get('/auth/google/callback', /* #swagger.tags = ['Auth'] */
+  passport.authenticate('google', {
     session: false,
-    failureRedirect: [ process.env.FRONTEND_URL ? `${process.env.FRONTEND_URL}/login` : 'http://localhost:5173/login' ]
+    failureRedirect: process.env.FRONTEND_URL
+      ? `${process.env.FRONTEND_URL}/login`
+      : 'http://localhost:5173/login',
   }),
-  loginWIthGoogle  
-)
+  loginWIthGoogle
+);
 
-router.post('/auth/change-password',  /* #swagger.tags = ['Auth'] */ authenticateToken ,changePassword)  ;
-
-router.post('/auth/forgot-password',   /* #swagger.tags = ['Auth'] */ authLimiter, forgotPassword)
-router.post('/auth/verify-forgot-otp',  /* #swagger.tags = ['Auth'] */ otpVerificationLimiter, verifyForgotOtp)
-router.post('/auth/reset-password',  /* #swagger.tags = ['Auth'] */ resetPassword)
+/**
+ * Frontend calls this endpoint immediately after the /oauth-callback redirect
+ * to exchange the short-lived httpOnly cookie for the accessToken in JSON.
+ * This avoids exposing the token in the URL.
+ */
+router.get('/auth/oauth-token', /* #swagger.tags = ['Auth'] */ getOAuthToken);
 
 module.exports = router;

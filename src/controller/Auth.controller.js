@@ -1,33 +1,70 @@
 const db = require("../models");
-const { Users, OtpCode, refreshTokens , user_profiles} = db;
+const { Users, OtpCode, refreshTokens, user_profiles } = db;
 
 const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const validator = require("validator");
+const crypto = require("crypto");
 
 const { generateUsername, generateOtp } = require("../utils/generateForUser");
 const sendEmail = require("../utils/sendEmail");
 const { getVerificationEmail, getResetPasswordEmail } = require("../utils/emailTemplates");
-const { Op, where } = require("sequelize");
-const { token } = require("morgan");
+const { Op } = require("sequelize");
 
-// REGISTER
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * Hash a refresh token before storing in DB so that even if the
+ * database is compromised, raw tokens cannot be replayed.
+ */
+const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
+
+/**
+ * Issue a pair of signed tokens (access + refresh).
+ * Refresh token is stored HASHED in the database.
+ */
+const issueTokenPair = async (user) => {
+  const accessToken = jwt.sign(
+    { id: user.id, role: user.role },
+    process.env.JWT_SECRET,
+    { expiresIn: process.env.JWT_EXPIRES_IN }
+  );
+
+  const rawRefreshToken = jwt.sign(
+    { id: user.id, role: user.role, salt: crypto.randomBytes(16).toString("hex") },
+    process.env.JWT_REFRESH_SECRET,
+    { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN }
+  );
+
+  const hashedRefreshToken = hashToken(rawRefreshToken);
+
+  await refreshTokens.create({
+    token: hashedRefreshToken,
+    expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    userId: user.id,
+  });
+
+  return { accessToken, rawRefreshToken };
+};
+
+// ─── REGISTER ─────────────────────────────────────────────────────────────────
 const register = async (req, res) => {
   try {
     const { fullName, email, password } = req.body;
 
     if (!fullName || !email || !password) {
-      return res
-        .status(400)
-        .json({ message: "Please provide all required fields" });
+      return res.status(400).json({ message: "Please provide all required fields" });
     }
 
-    // VALIDATE EMAIL
+    // Max-length guards
+    if (fullName.length > 100 || email.length > 254) {
+      return res.status(400).json({ message: "Input exceeds maximum allowed length" });
+    }
+
     if (!validator.isEmail(email)) {
       return res.status(400).json({ message: "Invalid email format" });
     }
 
-    // VALIDATE PASSWORD
     if (
       !validator.isStrongPassword(password, {
         minLength: 8,
@@ -37,30 +74,24 @@ const register = async (req, res) => {
         minSymbols: 0,
       })
     ) {
-      return res.status(400).json({
-        message:
-          "Weak password: at least 8 length!",
-      });
+      return res.status(400).json({ message: "Weak password: at least 8 characters required" });
     }
 
-    // CHECK EMAIL EXISTS
     const existingUser = await Users.findOne({ where: { email } });
     if (existingUser) {
       return res.status(400).json({ message: "Email already in use" });
     }
 
-    // GENERATE OTP FIRST
     const otpCode = generateOtp();
 
-    // SEND EMAIL FIRST — before saving anything to database
+    // Send email FIRST — if it fails we don't pollute the DB
     await sendEmail(
       email,
       "PlovDev - Verify Your Email",
       getVerificationEmail(fullName, otpCode)
     );
 
-    // EMAIL SENT SUCCESSFULLY — now save to database
-    const hashPassword = await bcrypt.hash(password, 10);
+    const hashPassword = await bcrypt.hash(password, 12); // cost 12 for production
     const userName = await generateUsername(fullName);
 
     const user = await Users.create({
@@ -80,69 +111,49 @@ const register = async (req, res) => {
     });
 
     res.json({
-      message:
-        "Registration successful. Please check your email for OTP verification.",
+      message: "Registration successful. Please check your email for OTP verification.",
       userId: user.id,
     });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// LOGIN
+// ─── LOGIN ────────────────────────────────────────────────────────────────────
 const login = async (req, res) => {
   try {
     const { email, password } = req.body;
 
+    if (!email || !password) {
+      return res.status(400).json({ message: "Email and password are required" });
+    }
+
     const user = await Users.findOne({ where: { email } });
 
+    // Generic message to prevent user enumeration
     if (!user) {
-      return res.status(400).json({ message: "Invalid email or password" });
+      return res.status(401).json({ message: "Invalid email or password" });
     }
 
     if (user.auth_provider === "google") {
-      return res.status(400).json({
-        message: "This account uses Google login.",
-      });
+      return res.status(400).json({ message: "This account uses Google login. Please sign in with Google." });
     }
 
-    // add col is_active and is_blocked
-    //    if (!user.is_active || user.is_blocked) {
-    //   return res.status(403).json({ message: "Your account has been suspended!" })
-    // }
-
-    // COMPARE PASSWORD
-    const isPasswordValid = await bcrypt.compare(password, user.password);
-    // CHECK PASSWORD
-    if (!isPasswordValid) {
-      return res.status(400).json({ message: "Invalid email or password" });
+    // Check account status AT LOGIN (not just at middleware)
+    if (!user.is_active || user.is_blocked) {
+      return res.status(403).json({ message: "Your account has been suspended. Please contact support." });
     }
 
-    // CHECK IF USER VERIFIED EMAIL
     if (!user.is_verified) {
-      return res
-        .status(403)
-        .json({ message: "Please verify your email before logging in" });
+      return res.status(403).json({ message: "Please verify your email before logging in" });
     }
 
-    const accessToken = jwt.sign(
-      { id: user.id, role: user.role },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_EXPIRES_IN,
-      },
-    );
+    const isPasswordValid = await bcrypt.compare(password, user.password);
+    if (!isPasswordValid) {
+      return res.status(401).json({ message: "Invalid email or password" });
+    }
 
-    // GENERATE REFRESH TOKEN
-    const refreshToken = jwt.sign(
-      { id: user.id, role: user.role, salt: Math.random().toString() },
-      process.env.JWT_REFRESH_SECRET,
-      {
-        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN,
-      },
-    );
-
-    // Delete or remove expired token
+    // Clean up old expired / revoked tokens
     await refreshTokens.destroy({
       where: {
         userId: user.id,
@@ -150,49 +161,38 @@ const login = async (req, res) => {
       },
     });
 
-    await refreshTokens.create({
-      token: refreshToken,
-      expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000), // 7 days
-      userId: user.id,
-    });
+    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
-    res.cookie("refreshToken", refreshToken, {
+    res.cookie("refreshToken", rawRefreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000, // 7 days
+      maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
-    res.json({
-      message: "Login successful",
-      accessToken: accessToken,
-    });
+    res.json({ message: "Login successful", accessToken });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// LOGOUT
+// ─── LOGOUT ───────────────────────────────────────────────────────────────────
 const logout = async (req, res) => {
   try {
-    const refreshToken = req.cookies.refreshToken;
+    const rawRefreshToken = req.cookies.refreshToken;
 
-    if (!refreshToken) {
+    if (!rawRefreshToken) {
       return res.status(400).json({ message: "Refresh token is required!" });
     }
 
-    // LOGOUT CURRENTLY DEVICE ONLY
-    const deleteToken = await refreshTokens.destroy({
-      where: { token: refreshToken },
-    });
+    const hashedToken = hashToken(rawRefreshToken);
 
-    if (!deleteToken) {
-      return res
-        .status(404)
-        .json({ message: "Token not found or already revoked!" });
+    const deleted = await refreshTokens.destroy({ where: { token: hashedToken } });
+
+    if (!deleted) {
+      return res.status(404).json({ message: "Token not found or already revoked!" });
     }
 
-    // CLEAR COOKIE
     res.clearCookie("refreshToken", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -207,13 +207,13 @@ const logout = async (req, res) => {
 
     res.json({ message: "Logout successful" });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
+// ─── CHANGE PASSWORD ──────────────────────────────────────────────────────────
 const changePassword = async (req, res) => {
   try {
-    //  use id from JWT
     const userId = req.user.id;
     const { oldPassword, newPassword } = req.body;
 
@@ -222,13 +222,26 @@ const changePassword = async (req, res) => {
       return res.status(404).json({ message: "User not found!" });
     }
 
-    // VERIFY OLD PASSWORD
-    const isMatch = await bcrypt.compare(oldPassword.trim(), user.password);
-    if (!isMatch) {
-      return res.status(404).json({ message: "Incorrect old password!" });
+    // Google users cannot change password
+    if (user.auth_provider === "google") {
+      return res.status(400).json({
+        message: "This account uses Google authentication. Password changes are managed through Google.",
+      });
     }
 
-    // VALIDATE THE PASSWORD
+    if (!oldPassword || !newPassword) {
+      return res.status(400).json({ message: "Old and new passwords are required" });
+    }
+
+    const isMatch = await bcrypt.compare(oldPassword.trim(), user.password);
+    if (!isMatch) {
+      return res.status(401).json({ message: "Incorrect current password!" });
+    }
+
+    if (oldPassword.trim() === newPassword.trim()) {
+      return res.status(400).json({ message: "New password must be different from current password" });
+    }
+
     if (
       !validator.isStrongPassword(newPassword, {
         minLength: 8,
@@ -238,27 +251,22 @@ const changePassword = async (req, res) => {
         minSymbols: 0,
       })
     ) {
-      return res.status(400).json({
-        message:
-          "Weak password: at least 8 length!",
-      });
+      return res.status(400).json({ message: "Weak password: at least 8 characters required" });
     }
 
-    // UPDATE PASSWORD
-    const hashPassword = await bcrypt.hash(newPassword.trim(), 10);
+    const hashPassword = await bcrypt.hash(newPassword.trim(), 12);
     await user.update({ password: hashPassword });
 
-    // revoke the token to secure the user account
+    // Revoke all refresh tokens to force re-login everywhere
     await refreshTokens.update({ is_revoked: true }, { where: { userId } });
 
-    res.json({
-      message: "Password changed successfully!",
-    });
+    res.json({ message: "Password changed successfully!" });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
+// ─── FORGOT PASSWORD ──────────────────────────────────────────────────────────
 const forgotPassword = async (req, res) => {
   try {
     const { email } = req.body;
@@ -267,26 +275,34 @@ const forgotPassword = async (req, res) => {
       return res.status(400).json({ message: "Email is required!" });
     }
 
-    // CHECK IF USER EXISTS
-    const user = await Users.findOne({ where: { email } });
-    if (!user) {
-      return res.status(404).json({ message: "Email not found!" });
+    if (!validator.isEmail(email)) {
+      return res.status(400).json({ message: "Invalid email format" });
     }
 
-    // GENERATE OTP
+    const user = await Users.findOne({ where: { email } });
+
+    // Generic response to prevent user enumeration
+    if (!user) {
+      return res.json({ message: "If that email is registered, you will receive a password reset code shortly." });
+    }
+
+    // Google users cannot reset password
+    if (user.auth_provider === "google") {
+      return res.json({ message: "If that email is registered, you will receive a password reset code shortly." });
+    }
+
     const otpCode = generateOtp();
 
-    // SEND EMAIL FIRST
+    // Send email first
     await sendEmail(
       email,
       "PlovDev - Reset Your Password",
       getResetPasswordEmail(user.fullName, otpCode)
     );
 
-    // DELETE OLD OTP
+    // Replace old OTPs
     await OtpCode.destroy({ where: { userId: user.id } });
 
-    // SAVE NEW OTP
     await OtpCode.create({
       code: otpCode,
       userId: user.id,
@@ -295,80 +311,69 @@ const forgotPassword = async (req, res) => {
     });
 
     res.json({
-      message: "Password reset code sent to your email!",
+      message: "If that email is registered, you will receive a password reset code shortly.",
       userId: user.id,
     });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
+// ─── VERIFY FORGOT OTP ────────────────────────────────────────────────────────
 const verifyForgotOtp = async (req, res) => {
   try {
     const { userId, code } = req.body;
 
     if (!userId || !code) {
-      return res
-        .status(400)
-        .json({ message: "Please provide userId and code!" });
+      return res.status(400).json({ message: "Please provide userId and code!" });
     }
 
-    // FIND OTP
-    const otp = await OtpCode.findOne({
-      where: { userId, code, is_used: false },
-    });
+    const otp = await OtpCode.findOne({ where: { userId, code, is_used: false } });
 
     if (!otp) {
       return res.status(400).json({ message: "Invalid OTP code!" });
     }
 
-    // CHECK IF EXPIRED
     if (new Date() > otp.expireAt) {
       return res.status(400).json({ message: "OTP code has expired!" });
     }
 
-    // MARK OTP AS USED
     await otp.update({ is_used: true });
 
-    const resetToken = jwt.sign({ userId }, process.env.JWT_SECRET, {
-      expiresIn: process.env.JWT_EXPIRES_IN,
-    });
+    // Use a SEPARATE secret for reset tokens (S-01 fix)
+    const resetToken = jwt.sign(
+      { userId },
+      process.env.JWT_RESET_SECRET,
+      { expiresIn: "15m" }
+    );
 
-    console.log("resetToken generated:", resetToken);
-
-    const resetTokenInCookie = res.cookie("resetToken", resetToken, {
+    res.cookie("resetToken", resetToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
       maxAge: 15 * 60 * 1000,
     });
 
-    console.log("resetTokenInCookie", resetTokenInCookie);
-    console.log("cookie set!");
-
-    res.json({
-      message: "OTP verified successfully. You can now reset your password.",
-    });
+    res.json({ message: "OTP verified successfully. You can now reset your password." });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// RESET PASSWORD
+// ─── RESET PASSWORD ───────────────────────────────────────────────────────────
 const resetPassword = async (req, res) => {
   try {
-    console.log("cookies:", req.cookies);
-    console.log("resetToken:", req.cookies.resetToken);
     const { newPassword } = req.body;
-    const resetToken = req.cookies.resetToken;
+    const rawResetToken = req.cookies.resetToken;
 
     if (!newPassword) {
-      return res
-        .status(400)
-        .json({ message: "Please provide userId and new password!" });
+      return res.status(400).json({ message: "Please provide a new password!" });
     }
 
-    // VALIDATE NEW PASSWORD
+    if (!rawResetToken) {
+      return res.status(401).json({ message: "Reset token is missing or expired!" });
+    }
+
     if (
       !validator.isStrongPassword(newPassword, {
         minLength: 8,
@@ -378,158 +383,112 @@ const resetPassword = async (req, res) => {
         minSymbols: 0,
       })
     ) {
-      return res
-        .status(400)
-        .json({ message: "Weak password: at least 8 length!" });
+      return res.status(400).json({ message: "Weak password: at least 8 characters required" });
     }
 
     let userId;
     try {
-      const decode = jwt.verify(resetToken, process.env.JWT_SECRET);
-      userId = decode.userId;
-    } catch (error) {
-      return res
-        .status(400)
-        .json({ message: "Invalid or expired reset token!" });
+      // Verify with SEPARATE reset secret (S-01 fix)
+      const decoded = jwt.verify(rawResetToken, process.env.JWT_RESET_SECRET);
+      userId = decoded.userId;
+    } catch {
+      return res.status(401).json({ message: "Invalid or expired reset token!" });
     }
 
-    // CHECK IF USER EXISTS
-    const user = await Users.findOne({
-      where: { id: userId },
-      attributes: ["id"],
-    });
+    const user = await Users.findOne({ where: { id: userId }, attributes: ["id", "role"] });
     if (!user) {
       return res.status(404).json({ message: "User not found!" });
     }
 
-    // HASH NEW PASSWORD
-    const hashPassword = await bcrypt.hash(newPassword, 10);
-
-    // UPDATE PASSWORD
+    const hashPassword = await bcrypt.hash(newPassword, 12);
     await Users.update({ password: hashPassword }, { where: { id: userId } });
 
+    // Destroy all refresh tokens to force re-login
     await refreshTokens.destroy({ where: { userId } });
 
-    const accessToken = jwt.sign(
-      { id: userId, role: user.role },
-      process.env.JWT_SECRET,
-      { expiresIn: process.env.JWT_EXPIRES_IN },
-    );
+    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
-    const newRefreshToken = jwt.sign(
-      { id: userId, role: user.role, salt: Math.random().toString() },
-      process.env.JWT_REFRESH_SECRET,
-      { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN },
-    );
-
-    // SAVE NEW REFRESH TOKEN
-    await refreshTokens.create({
-      token: newRefreshToken,
-      expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      userId,
-    });
-
-    // SET REFRESH TOKEN COOKIE
-    res.cookie("refreshToken", newRefreshToken, {
+    res.cookie("refreshToken", rawRefreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
-    // CLEAR RESET TOKEN COOKIE
     res.clearCookie("resetToken", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
     });
 
-    res.json({
-      message: "Password reset successfully. Please login again.",
-      accessToken,
-    });
+    res.json({ message: "Password reset successfully. Please login again.", accessToken });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// REFRESH TOKEN
+// ─── REFRESH TOKEN ────────────────────────────────────────────────────────────
 const refreshTokenFunc = async (req, res) => {
   try {
-    const refreshToken = req.cookies.refreshToken;
+    const rawRefreshToken = req.cookies.refreshToken;
 
-    if (!refreshToken) {
-      return res.status(400).json({ message: "Refresh token is required!" });
+    if (!rawRefreshToken) {
+      return res.status(401).json({ message: "Refresh token is required!" });
     }
 
-    const token = await refreshTokens.findOne({
+    const hashedToken = hashToken(rawRefreshToken);
+
+    const tokenRecord = await refreshTokens.findOne({
       where: {
-        token: refreshToken,
+        token: hashedToken,
         is_revoked: false,
         expireAt: { [Op.gt]: new Date() },
       },
     });
 
-    if (!token) {
-      return res
-        .status(404)
-        .json({ message: "Token not found or already revoked!" });
+    if (!tokenRecord) {
+      return res.status(401).json({ message: "Token not found or already revoked!" });
     }
 
-    // VERIFY REFRESH TOKEN
-    jwt.verify(
-      refreshToken,
-      process.env.JWT_REFRESH_SECRET,
-      async (err, decoded) => {
-        if (err) {
-          return res.status(401).json({ message: "Invalid refresh token!" });
-        }
+    let decoded;
+    try {
+      decoded = jwt.verify(rawRefreshToken, process.env.JWT_REFRESH_SECRET);
+    } catch {
+      return res.status(401).json({ message: "Invalid refresh token!" });
+    }
 
-        // delete refresh token for clean database
-        await token.destroy();
+    // Check account status on every refresh
+    const user = await Users.findByPk(decoded.id, { attributes: ["id", "role", "is_active", "is_blocked"] });
+    if (!user || !user.is_active || user.is_blocked) {
+      await tokenRecord.destroy();
+      return res.status(403).json({ message: "Your account has been suspended!" });
+    }
 
-        const newAccessToken = jwt.sign(
-          { id: decoded.id, role: decoded.role },
-          process.env.JWT_SECRET,
-          { expiresIn: process.env.JWT_EXPIRES_IN },
-        );
+    // Rotate — delete old token record
+    await tokenRecord.destroy();
 
-        const newRefreshToken = jwt.sign(
-          { id: decoded.id, role: decoded.role, salt: Math.random().toString() },
-          process.env.JWT_REFRESH_SECRET,
-          { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN },
-        );
+    const { accessToken, rawRefreshToken: newRawRefreshToken } = await issueTokenPair(user);
 
-        await refreshTokens.create({
-          token: newRefreshToken,
-          expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-          userId: decoded.id,
-        });
+    res.cookie("refreshToken", newRawRefreshToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
 
-        res.cookie("refreshToken", newRefreshToken, {
-          httpOnly: true,
-          secure: process.env.NODE_ENV === "production",
-          sameSite: "lax",
-          maxAge: 7 * 24 * 60 * 60 * 1000,
-        });
-
-        res.json({
-          accessToken: newAccessToken,
-        });
-      },
-    );
+    res.json({ accessToken });
   } catch (error) {
-    res.status(401).json({ messageError: error.message });
+    res.status(401).json({ message: "Unauthorized!" });
   }
 };
 
-// GET ME
+// ─── GET ME ───────────────────────────────────────────────────────────────────
 const getMe = async (req, res) => {
   try {
     const user = await Users.findOne({
       where: { id: req.user.id },
       attributes: { exclude: ["password"] },
-      include : [{model : user_profiles , as : "userProfile"}]
+      include: [{ model: user_profiles, as: "userProfile" }],
     });
 
     if (!user) {
@@ -538,11 +497,11 @@ const getMe = async (req, res) => {
 
     res.json({ user });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// WITHDRAW (DELETE OWN ACCOUNT)
+// ─── WITHDRAW (DELETE OWN ACCOUNT) ───────────────────────────────────────────
 const withdraw = async (req, res) => {
   try {
     const userId = req.user.id;
@@ -563,70 +522,54 @@ const withdraw = async (req, res) => {
       }
     }
 
-    // Cascade delete user profile and all associated entries inside a transaction
     await db.sequelize.transaction(async (t) => {
-      // 1. Get course IDs for courses owned by this user
       const courses = await db.courses.findAll({ where: { teacherId: userId }, transaction: t });
-      const courseIds = courses.map(c => c.id);
+      const courseIds = courses.map((c) => c.id);
 
       if (courseIds.length > 0) {
-        // Get section IDs
         const sections = await db.sections.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        const sectionIds = sections.map(s => s.id);
+        const sectionIds = sections.map((s) => s.id);
 
         if (sectionIds.length > 0) {
-          // Get lesson IDs
           const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
-          const lessonIds = lessons.map(l => l.id);
+          const lessonIds = lessons.map((l) => l.id);
 
           if (lessonIds.length > 0) {
-            // Delete lesson progress
             await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
-            
-            // Get QA posts
+
             const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
-            const qapostIds = qaposts.map(q => q.id);
+            const qapostIds = qaposts.map((q) => q.id);
             if (qapostIds.length > 0) {
               await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
               await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
             }
 
-            // Delete lessons
             await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
           }
 
-          // Delete sections
           await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
         }
 
-        // Get quizzes in these courses
         const quizzes = await db.Quiz.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        const quizIds = quizzes.map(q => q.id);
+        const quizIds = quizzes.map((q) => q.id);
         if (quizIds.length > 0) {
           await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
           await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
           await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
         }
 
-        // Delete course associations
         await db.course_categories.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
         await db.enrollments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
         await db.course_progress.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
         await db.payments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
         await db.Review.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
         await db.Wishlist.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        if (db.Certificate) {
-          await db.Certificate.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        }
-        if (db.admin_notifications) {
-          await db.admin_notifications.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        }
+        if (db.Certificate) await db.Certificate.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
+        if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
 
-        // Delete courses
         await db.courses.destroy({ where: { id: { [Op.in]: courseIds } }, transaction: t });
       }
 
-      // 2. Delete all records directly referencing userId
       await db.user_profiles.destroy({ where: { userId }, transaction: t });
       await db.OtpCode.destroy({ where: { userId }, transaction: t });
       await db.refreshTokens.destroy({ where: { userId }, transaction: t });
@@ -639,22 +582,13 @@ const withdraw = async (req, res) => {
       await db.QaReply.destroy({ where: { userId }, transaction: t });
       await db.QaPost.destroy({ where: { userId }, transaction: t });
       await db.QuizAttempt.destroy({ where: { userId }, transaction: t });
-      
-      if (db.Certificate) {
-        await db.Certificate.destroy({ where: { userId }, transaction: t });
-      }
-      if (db.admin_notifications) {
-        await db.admin_notifications.destroy({ where: { userId }, transaction: t });
-      }
-      if (db.TeacherPayout) {
-        await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
-      }
+      if (db.Certificate) await db.Certificate.destroy({ where: { userId }, transaction: t });
+      if (db.admin_notifications) await db.admin_notifications.destroy({ where: { userId }, transaction: t });
+      if (db.TeacherPayout) await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
 
-      // 3. Delete the user
       await db.Users.destroy({ where: { id: userId }, transaction: t });
     });
 
-    // Clear session cookies
     res.clearCookie("refreshToken", {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
@@ -669,59 +603,70 @@ const withdraw = async (req, res) => {
 
     res.json({ message: "Your account has been successfully deleted. We are sorry to see you go!" });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
-// LOGIN WITH GOOGLE
+// ─── GOOGLE OAUTH CALLBACK ────────────────────────────────────────────────────
 const loginWIthGoogle = async (req, res) => {
   try {
     const user = req.user;
 
     if (!user) {
-      return res.status(404).json({
-        message: "User not found!",
-      });
-      // FOR FRONTEND
-      //  return res.redirect(`http://localhost:5173/login?error=user_not_found`);
+      return res.redirect(`${process.env.FRONTEND_URL}/login?error=user_not_found`);
     }
 
-    // generate access token
-    const accesstoken = jwt.sign(
-      { id: user.id, role: user.role },
-      process.env.JWT_SECRET,
-      {
-        expiresIn: process.env.JWT_EXPIRES_IN,
-      },
-    );
+    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
-    // generate refresh token
-    const refreshToken = jwt.sign(
-      { id: user.id, role: user.role, salt: Math.random().toString() },
-      process.env.JWT_REFRESH_SECRET,
-      {
-        expiresIn: process.env.JWT_REFRESH_EXPIRES_IN,
-      },
-    );
-
-    // create refresh token
-    await refreshTokens.create({
-      token: refreshToken,
-      expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-      userId: user.id,
-    });
-
-    res.cookie("refreshToken", refreshToken, {
+    // Set refresh token as httpOnly cookie
+    res.cookie("refreshToken", rawRefreshToken, {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
       maxAge: 7 * 24 * 60 * 60 * 1000,
     });
 
-    // redirect to frontend
-    res.redirect(`${process.env.FRONTEND_URL}/?token=${accesstoken}`);
+    // Set access token as httpOnly cookie (avoids exposing it in URL)
+    res.cookie("oauthToken", accessToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 5 * 60 * 1000, // 5 minutes — short-lived, consumed by frontend on /auth/oauth-token
+    });
+
+    // Redirect without the token in the URL
+    res.redirect(`${process.env.FRONTEND_URL}/oauth-callback`);
   } catch (error) {
     res.redirect(`${process.env.FRONTEND_URL}/login?error=server_error`);
+  }
+};
+
+/**
+ * GET /auth/oauth-token
+ * Frontend calls this immediately after the OAuth redirect to exchange
+ * the short-lived httpOnly cookie for the accessToken in JSON.
+ */
+const getOAuthToken = async (req, res) => {
+  try {
+    const oauthToken = req.cookies.oauthToken;
+
+    if (!oauthToken) {
+      return res.status(401).json({ message: "OAuth token not found or already consumed" });
+    }
+
+    // Verify it is a valid access token
+    jwt.verify(oauthToken, process.env.JWT_SECRET);
+
+    // Clear the short-lived cookie
+    res.clearCookie("oauthToken", {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+    });
+
+    res.json({ accessToken: oauthToken });
+  } catch {
+    res.status(401).json({ message: "Invalid or expired OAuth token" });
   }
 };
 
@@ -736,5 +681,6 @@ module.exports = {
   verifyForgotOtp,
   resetPassword,
   loginWIthGoogle,
+  getOAuthToken,
   withdraw,
 };
