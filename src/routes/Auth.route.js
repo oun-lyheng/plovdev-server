@@ -1,15 +1,16 @@
 const express = require('express');
 const router = express.Router();
-const { register , login , logout , refreshTokenFunc , getMe , forgotPassword , verifyForgotOtp , resetPassword , changePassword , loginWIthGoogle} = require('../controller/Auth.controller');
-const { loginLimiter } = require('../middlewares/rateLimits');
+const { register , login , logout , refreshTokenFunc , getMe , forgotPassword , verifyForgotOtp , resetPassword , changePassword , loginWIthGoogle, withdraw} = require('../controller/Auth.controller');
+const { loginLimiter, authLimiter, otpVerificationLimiter } = require('../middlewares/rateLimits');
 const { authenticateToken } = require('../middlewares/authMiddleware');
 const passport = require('passport');
 
-router.post('/auth/register', /* #swagger.tags = ['Auth'] */  register);
+router.post('/auth/register', /* #swagger.tags = ['Auth'] */ authLimiter, register);
 router.post('/auth/refreshtoken',  /* #swagger.tags = ['Auth'] */  refreshTokenFunc);
 router.post('/auth/login',  /* #swagger.tags = ['Auth'] */  loginLimiter , login);
 router.post('/auth/logout',  /* #swagger.tags = ['Auth'] */    logout);
 router.get('/users/me'  /* #swagger.tags = ['Auth'] */, authenticateToken , getMe);
+router.delete('/auth/withdraw', /* #swagger.tags = ['Auth'] */ authenticateToken, withdraw);
 
 // LOGIN WITH GOOGLE
 router.get('/auth/google',  /* #swagger.tags = ['Auth'] */
@@ -21,15 +22,15 @@ router.get('/auth/google',  /* #swagger.tags = ['Auth'] */
 router.get('/auth/google/callback',  /* #swagger.tags = ['Auth'] */
   passport.authenticate('google', { 
     session: false,
-    failureRedirect:[ 'http://localhost:5173/login' ]
+    failureRedirect: [ process.env.FRONTEND_URL ? `${process.env.FRONTEND_URL}/login` : 'http://localhost:5173/login' ]
   }),
   loginWIthGoogle  
 )
 
 router.post('/auth/change-password',  /* #swagger.tags = ['Auth'] */ authenticateToken ,changePassword)  ;
 
-router.post('/auth/forgot-password',   /* #swagger.tags = ['Auth'] */  forgotPassword)
-router.post('/auth/verify-forgot-otp',  /* #swagger.tags = ['Auth'] */  verifyForgotOtp)
+router.post('/auth/forgot-password',   /* #swagger.tags = ['Auth'] */ authLimiter, forgotPassword)
+router.post('/auth/verify-forgot-otp',  /* #swagger.tags = ['Auth'] */ otpVerificationLimiter, verifyForgotOtp)
 router.post('/auth/reset-password',  /* #swagger.tags = ['Auth'] */ resetPassword)
 
 module.exports = router;
