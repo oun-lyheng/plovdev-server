@@ -35,7 +35,8 @@ const createUserProfile = async (req, res) => {
         resource_type: "image",
         format: "webp",
         transformation: [
-          { width: 150, height: 150, crop: "fill", gravity: "face" }
+          { width: 150, height: 150, crop: "fill", gravity: "face" },
+          { quality: "auto" }
         ]
       });
       profileUrl = result.secure_url;
@@ -117,7 +118,8 @@ const updateUserProfile = async (req, res) => {
         resource_type: "image",
         format: "webp",
         transformation: [
-          { width: 150, height: 150, crop: "fill", gravity: "face" }
+          { width: 150, height: 150, crop: "fill", gravity: "face" },
+          { quality: "auto" }
         ]
       });
       profileUrl = result.secure_url;

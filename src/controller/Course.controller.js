@@ -31,7 +31,11 @@ const createCourse = async (req, res) => {
       const result = await uploadBufferImageToCloudinary(req.file.buffer, {
         folder: "plovdev/thumbnails",
         resource_type: "image",
-        format : "webp"
+        format: "webp",
+        transformation: [
+          { width: 800, crop: "scale" },
+          { quality: "auto" }
+        ]
       });
       thumbnailUrl = result.secure_url;
       thumbnailPublicId = result.public_id;
@@ -123,7 +127,11 @@ const updateCourse = async (req, res) => {
       const result = await uploadBufferImageToCloudinary(req.file.buffer, {
         folder: "plovdev/thumbnails",
         resource_type: "image",
-        format : "webp"
+        format: "webp",
+        transformation: [
+          { width: 800, crop: "scale" },
+          { quality: "auto" }
+        ]
       });
       thumbnailUrl = result.secure_url;
       thumbnailPublicId = result.public_id;
