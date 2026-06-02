@@ -34,11 +34,11 @@ const generateUsername = async (fullName) => {
 }
 
 /**
- * Generate a cryptographically secure 6-digit OTP.
+ * Generate a cryptographically secure 4-digit OTP.
  * Uses crypto.randomInt instead of Math.random() to prevent predictability.
  */
 const generateOtp = () => {
-  return crypto.randomInt(100000, 999999).toString()
+  return crypto.randomInt(1000, 9999).toString()
 }
 
 module.exports = {

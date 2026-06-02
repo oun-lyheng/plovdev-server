@@ -3,6 +3,9 @@ const { Users, OtpCode , refreshTokens } = require("../models");
 const { generateOtp } = require("../utils/generateForUser");
 const sendEmail = require("../utils/sendEmail");
 const { getVerificationEmail } = require("../utils/emailTemplates");
+const crypto = require("crypto");
+
+const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
 const verifyOtp = async (req, res) => {
   try {
@@ -41,31 +44,32 @@ const verifyOtp = async (req, res) => {
       , process.env.JWT_SECRET , 
       { expiresIn : process.env.JWT_EXPIRES_IN})
 
-      // generate refresh token
-    const refreshToken = jwt.sign(
-      { id  : user.id ,  role  : user.role , salt: Math.random().toString() } ,
-       process.env.JWT_REFRESH_SECRET , 
-      {expiresIn : process.env.JWT_REFRESH_EXPIRES_IN})
+    // generate refresh token
+    const rawRefreshToken = jwt.sign(
+      { id: user.id, role: user.role, salt: crypto.randomBytes(16).toString("hex") },
+      process.env.JWT_REFRESH_SECRET,
+      { expiresIn: process.env.JWT_REFRESH_EXPIRES_IN }
+    );
 
-      await refreshTokens.create({
-        token : refreshToken , 
-        expireAt :   new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
-        userId : user.id
-       })
+    const hashedRefreshToken = hashToken(rawRefreshToken);
 
-      // mark OTP as used
-      await otp.update({ is_used: true })
-      // mark user as verified
-      await user.update(
-        { is_verified: true },
-      )
+    await refreshTokens.create({
+      token: hashedRefreshToken,
+      expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      userId: user.id,
+    });
 
-      res.cookie("refreshToken" , refreshToken , {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === 'production',
-        sameSite: 'lax',
-        maxAge: 7 * 24 * 60 * 60 * 1000
-      })
+    // mark OTP as used
+    await otp.update({ is_used: true });
+    // mark user as verified
+    await user.update({ is_verified: true });
+
+    res.cookie("refreshToken", rawRefreshToken, {
+      httpOnly: true,
+      secure: process.env.NODE_ENV === "production",
+      sameSite: "lax",
+      maxAge: 7 * 24 * 60 * 60 * 1000,
+    });
 
     res.json({ message: 'Email verified successfully and login successfully!' , 
       accessToken : accessToken
