@@ -752,21 +752,29 @@ const replyToQuestion = async (req, res) => {
     ]
   });
 
-  // 6. Return the newly created reply object to the client
+  const formattedReply = {
+    id: replyDetails.id,
+    postId: replyDetails.postId,
+    body: replyDetails.body,
+    createdAt: replyDetails.createdAt,
+    user: {
+      id: replyDetails.user?.id,
+      fullName: replyDetails.user?.fullName,
+      role: replyDetails.user?.role,
+      profileUrl: replyDetails.user?.userProfile?.profileUrl || null
+    }
+  };
+
+  // 6. Emit new reply socket event
+  if (req.io) {
+    req.io.to(`thread-${postId}`).emit('new-reply', formattedReply);
+  }
+
+  // 7. Return the newly created reply object to the client
   res.status(201).json({
     status: 'success',
     message: 'Reply posted successfully',
-    data: {
-      id: replyDetails.id,
-      body: replyDetails.body,
-      createdAt: replyDetails.createdAt,
-      user: {
-        id: replyDetails.user?.id,
-        fullName: replyDetails.user?.fullName,
-        role: replyDetails.user?.role,
-        profileUrl: replyDetails.user?.userProfile?.profileUrl || null
-      }
-    }
+    data: formattedReply
   });
 };
 
@@ -1036,12 +1044,77 @@ const getTeacherProfile = async (req, res) => {
   });
 };
 
+/**
+ * Controller to delete a specific Q&A post/chat thread.
+ * Deletes the thread and all associated replies.
+ */
+const deleteQuestionThread = async (req, res) => {
+  const teacherId = req.user.id;
+  const { postId } = req.params;
+
+  // 1. Fetch the details of the requested QaPost
+  const post = await QaPost.findOne({
+    where: { id: postId },
+    include: [
+      {
+        model: lessons,
+        as: 'lesson',
+        include: [
+          {
+            model: sections,
+            as: 'section',
+            include: [
+              {
+                model: courses,
+                as: 'course',
+                attributes: ['id', 'teacherId']
+              }
+            ]
+          }
+        ]
+      }
+    ]
+  });
+
+  // If the post does not exist, throw a 404 error
+  if (!post) {
+    throw new AppError('Question not found!', 404);
+  }
+
+  // 2. Validate that the course associated with this question belongs to this teacher
+  const course = post.lesson?.section?.course;
+  if (!course || course.teacherId !== teacherId) {
+    throw new AppError('Access denied: this question does not belong to your course.', 403);
+  }
+
+  // 3. Delete all replies first
+  await QaReply.destroy({ where: { postId } });
+
+  // 4. Delete the QaPost itself
+  await post.destroy();
+
+  // Emit thread deletion event
+  if (req.io) {
+    req.io.to(`thread-${postId}`).emit('thread-deleted', { postId });
+    if (post.lessonId) {
+      req.io.to(`lesson-${post.lessonId}`).emit('post-deleted', { postId });
+    }
+  }
+
+  // 5. Send success response
+  res.status(200).json({
+    status: 'success',
+    message: 'Question and all associated replies deleted successfully.'
+  });
+};
+
 module.exports = {
   getTeacherDashboard,
   getTeacherStudents,
   getTeacherQuestions,
   getQuestionThread,
   replyToQuestion,
+  deleteQuestionThread,
   getTeacherPayouts,
   updatePayoutDetails,
   getTeacherProfile
