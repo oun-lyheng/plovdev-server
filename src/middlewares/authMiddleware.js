@@ -47,17 +47,21 @@ const authenticateToken = async (req, res, next) => {
   }
 };
 
-// ─── IS ADMIN ─────────────────────────────────────────────────────────────────
+// ─── AUTHORIZE ROLES ───────────────────────────────────────────────────────────
 // Must always be used AFTER authenticateToken middleware.
-const isAdmin = (req, res, next) => {
-  if (!req.user) {
-    return res.status(401).json({ message: "Unauthorized!" });
-  }
-  if (req.user.role !== "admin") {
-    return res.status(403).json({ message: "Access denied! Admin only." });
-  }
-  next();
+const authorizeRoles = (...allowedRoles) => {
+  return (req, res, next) => {
+    if (!req.user) {
+      return res.status(401).json({ message: "Unauthorized!" });
+    }
+    if (!allowedRoles.includes(req.user.role)) {
+      return res.status(403).json({ message: "Access denied! Insufficient permissions." });
+    }
+    next();
+  };
 };
+
+const isAdmin = authorizeRoles("admin");
 
 // ─── IS ENROLLED ──────────────────────────────────────────────────────────────
 const isEnrolled = async (req, res, next) => {
@@ -79,6 +83,7 @@ const isEnrolled = async (req, res, next) => {
 
 module.exports = {
   authenticateToken,
+  authorizeRoles,
   isAdmin,
   isEnrolled,
 };
