@@ -1,14 +1,13 @@
 const jwt = require("jsonwebtoken");
-const enrollments = require("../models/enrollments");
+const { Users, enrollments } = require("../models"); // top-level import (not per-request)
 
-const authenticateToken = (req, res, next) => {
+// ─── AUTHENTICATE TOKEN ───────────────────────────────────────────────────────
+const authenticateToken = async (req, res, next) => {
   try {
     const authHeader = req.headers["authorization"];
 
     if (!authHeader) {
-      return res
-        .status(401)
-        .json({ message: "Authorization header is missing!" });
+      return res.status(401).json({ message: "Authorization header is missing!" });
     }
 
     const token = authHeader.split(" ")[1]; // Bearer <token>
@@ -16,52 +15,70 @@ const authenticateToken = (req, res, next) => {
       return res.status(401).json({ message: "Token is missing!" });
     }
 
-    const decoded = jwt.verify(token, process.env.JWT_SECRET);
-    if (!decoded) {
-      return res.status(401).json({ message: "Invalid token!" });
+    let decoded;
+    try {
+      decoded = jwt.verify(token, process.env.JWT_SECRET);
+    } catch {
+      // Do NOT leak JWT internals (expiry reason, algorithm, etc.)
+      return res.status(401).json({ message: "Invalid or expired token!" });
     }
 
+    const user = await Users.findByPk(decoded.id, {
+      attributes: ["id", "is_active", "is_blocked", "role"],
+    });
 
-    req.user = decoded; // Attach user info to request
+    if (!user) {
+      return res.status(401).json({ message: "User not found!" });
+    }
+
+    if (!user.is_active || user.is_blocked) {
+      return res.status(403).json({ message: "Your account has been suspended!" });
+    }
+
+    req.user = {
+      id: decoded.id,
+      role: user.role,
+    };
+
     next();
-  } catch (error) {
-    return res
-      .status(401)
-      .json({ message: "Unauthorized!", error: error.message });
+  } catch {
+    // Generic error — do NOT expose error.message in production
+    return res.status(401).json({ message: "Unauthorized!" });
   }
 };
 
-const isAdmin = async (req, res, next) => {
+// ─── IS ADMIN ─────────────────────────────────────────────────────────────────
+// Must always be used AFTER authenticateToken middleware.
+const isAdmin = (req, res, next) => {
+  if (!req.user) {
+    return res.status(401).json({ message: "Unauthorized!" });
+  }
   if (req.user.role !== "admin") {
-    return res.status(403).json({
-      message: "Access denied! , Only admin can access.",
-    });
+    return res.status(403).json({ message: "Access denied! Admin only." });
   }
   next();
 };
 
-// CHECK IF STUDENT IS ENROLLED IN COURSE
+// ─── IS ENROLLED ──────────────────────────────────────────────────────────────
 const isEnrolled = async (req, res, next) => {
   try {
-    const userId = req.user.id
-    const { courseId } = req.params
+    const userId = req.user.id;
+    const { courseId } = req.params;
 
-    const enrollment = await enrollments.findOne({
-      where: { userId, courseId }
-    })
+    const enrollment = await enrollments.findOne({ where: { userId, courseId } });
 
     if (!enrollment) {
-      return res.status(403).json({ message: 'You are not enrolled in this course!' })
+      return res.status(403).json({ message: "You are not enrolled in this course!" });
     }
 
-    next()
-  } catch (error) {
-    res.status(500).json({ messageError: error.message })
+    next();
+  } catch {
+    res.status(500).json({ message: "Internal server error" });
   }
-}
+};
 
 module.exports = {
   authenticateToken,
   isAdmin,
-  isEnrolled ,
+  isEnrolled,
 };

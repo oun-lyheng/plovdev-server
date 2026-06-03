@@ -23,6 +23,7 @@ module.exports = (sequelize, DataTypes) => {
   }, {
     sequelize,
     modelName: 'QuizAttempt',
+    tableName: 'quizAttempts',
   });
   return QuizAttempt;
 };
