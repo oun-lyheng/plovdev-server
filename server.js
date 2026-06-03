@@ -12,6 +12,62 @@ require("./src/config/passport")
 const { startPayoutCron } = require('./src/utils/payoutCron');
 
 const app = express()
+const http = require('http');
+const { Server } = require('socket.io');
+
+const server = http.createServer(app);
+const io = new Server(server, {
+  cors: {
+    origin: [process.env.FRONTEND_URL, process.env.NGROK_URL, "http://localhost:5173", "http://localhost:5174"],
+    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
+    credentials: true
+  }
+});
+
+// Share io instance with all requests
+app.use((req, res, next) => {
+  req.io = io;
+  next();
+});
+
+io.on('connection', (socket) => {
+  console.log('Client connected to socket:', socket.id);
+
+  socket.on('join-thread', (postId) => {
+    socket.join(`thread-${postId}`);
+    console.log(`Socket ${socket.id} joined room thread-${postId}`);
+  });
+
+  socket.on('leave-thread', (postId) => {
+    socket.leave(`thread-${postId}`);
+    console.log(`Socket ${socket.id} left room thread-${postId}`);
+  });
+
+  socket.on('join-lesson', (lessonId) => {
+    socket.join(`lesson-${lessonId}`);
+    console.log(`Socket ${socket.id} joined room lesson-${lessonId}`);
+  });
+
+  socket.on('leave-lesson', (lessonId) => {
+    socket.leave(`lesson-${lessonId}`);
+    console.log(`Socket ${socket.id} left room lesson-${lessonId}`);
+  });
+
+  socket.on('join-teacher', (teacherId) => {
+    socket.join(`teacher-${teacherId}`);
+    console.log(`Socket ${socket.id} joined room teacher-${teacherId}`);
+  });
+
+  socket.on('leave-teacher', (teacherId) => {
+    socket.leave(`teacher-${teacherId}`);
+    console.log(`Socket ${socket.id} left room teacher-${teacherId}`);
+  });
+
+  socket.on('disconnect', () => {
+    console.log('Client disconnected from socket:', socket.id);
+  });
+});
+
 app.use(express.json())
 app.use(morgan('dev'));
 app.use(passport.initialize())
@@ -155,6 +211,6 @@ app.use((err, req, res, next) => {
 // Start background monthly payout scheduler
 startPayoutCron();
 
-app.listen(port, () => {
+server.listen(port, () => {
   console.log(`Running on port: ${port}`)
 })

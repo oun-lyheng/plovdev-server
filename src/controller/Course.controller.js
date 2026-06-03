@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments } = require("../models");
+const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments, QaPost, QaReply } = require("../models");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
@@ -815,6 +815,55 @@ const createQaPost = async (req, res) => {
       ]
     });
 
+    // Emit Socket.io notifications
+    if (req.io) {
+      // 1. Notify students on same lesson
+      req.io.to(`lesson-${lessonId}`).emit('new-post', newPost);
+
+      // 2. Fetch course information to find the teacher's ID
+      try {
+        const lesson = await lessons.findByPk(lessonId, {
+          include: [{
+            model: sections,
+            as: 'section',
+            include: [{
+              model: courses,
+              as: 'course',
+              attributes: ['id', 'teacherId']
+            }]
+          }]
+        });
+        const teacherId = lesson?.section?.course?.teacherId;
+        if (teacherId) {
+          // Format for teacher's list schema
+          const formattedForTeacher = {
+            id: newPost.id,
+            body: newPost.body,
+            is_answered: newPost.is_answered,
+            createdAt: newPost.createdAt,
+            repliesCount: 0,
+            student: {
+              id: newPost.user?.id,
+              fullName: newPost.user?.fullName || 'Anonymous',
+              email: newPost.user?.email || '',
+              profileUrl: newPost.user?.userProfile?.profileUrl || null
+            },
+            course: {
+              id: lesson?.section?.course?.id,
+              title_en: lesson?.section?.course?.title_en || ''
+            },
+            lesson: {
+              id: lesson?.id,
+              title: lesson?.title || ''
+            }
+          };
+          req.io.to(`teacher-${teacherId}`).emit('new-question', formattedForTeacher);
+        }
+      } catch (err) {
+        console.error("Failed to emit teacher socket event:", err.message);
+      }
+    }
+
     res.status(201).json({
       status: 'success',
       message: 'Question posted successfully.',
@@ -921,6 +970,10 @@ const createQaReply = async (req, res) => {
           console.error('Failed to send Q&A reply email notification to student:', emailErr.message);
         }
       }
+    }
+
+    if (req.io) {
+      req.io.to(`thread-${postId}`).emit('new-reply', newReply);
     }
 
     res.status(201).json({
