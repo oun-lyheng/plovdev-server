@@ -181,7 +181,7 @@ const getUserProfile = async (req, res) => {
   try {
     const userId = req.user.id;
 
-    const userProfile = await user_profiles.findOne({
+    let userProfile = await user_profiles.findOne({
       where: { userId },
       include: [
         {
@@ -193,7 +193,22 @@ const getUserProfile = async (req, res) => {
     });
 
     if (!userProfile) {
-      return res.status(404).json({ message: "User profile not found!" });
+      // Create a default profile on-the-fly to prevent frontend 404 blank setting pages
+      await user_profiles.create({
+        userId,
+        commissionRate: 0.40
+      });
+
+      userProfile = await user_profiles.findOne({
+        where: { userId },
+        include: [
+          {
+            model: Users,
+            as: "user",
+            attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified"],
+          },
+        ],
+      });
     }
 
     res.json({
@@ -201,7 +216,7 @@ const getUserProfile = async (req, res) => {
       userProfile,
     });
   } catch (error) {
-    res.status(500).json({ messageError: error.message });
+    res.status(500).json({ message: "Internal server error" });
   }
 };
 
