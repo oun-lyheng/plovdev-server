@@ -6,6 +6,7 @@ const AppError = require('../utils/appError');
 const sendEmail = require('../utils/sendEmail');
 const { getPayoutReceiptEmail } = require('../utils/emailTemplates');
 const { uploadBufferImageToCloudinary } = require('../utils/uploadToCloudinary');
+const { isUserOnline, getOnlineUsers } = require('../utils/socket');
 
 // Approve Job Listing
 const approveJob = async (req, res) => {
@@ -206,7 +207,15 @@ const getAdminUsers = async (req, res) => {
 
     if (status) {
         if (status === 'active') {
+            const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
+            whereClause.id = { [Op.in]: onlineUserIds.length > 0 ? onlineUserIds : [''] };
+        } else if (status === 'inactive') {
+            const onlineUserIds = getOnlineUsers();
+            whereClause.is_blocked = false;
+            if (onlineUserIds.length > 0) {
+                whereClause.id = { [Op.notIn]: onlineUserIds };
+            }
         } else if (status === 'blocked') {
             whereClause.is_blocked = true;
         }
@@ -250,24 +259,18 @@ const getAdminUsers = async (req, res) => {
     });
     const teacherIdsSet = new Set(teacherCourses.map(c => c.teacherId));
 
-    // Map rows to add virtual fields (like role = 'Instructor'/'Student')
+    // Map rows to add virtual fields (like role = 'Admin'/'Teacher'/'Student')
     const mappedUsers = allUsers.map(u => {
-        let userRole = 'Student';
-        if (u.role === 'admin') {
-            userRole = 'Admin';
-        } else if (teacherIdsSet.has(u.id)) {
-            userRole = 'Instructor';
-        }
-
         return {
             id: u.id,
             fullName: u.fullName,
             userName: u.userName,
             email: u.email,
             profileUrl: u.userProfile?.profileUrl || null,
-            role: userRole,
+            role: u.role === 'admin' ? 'Admin' : (teacherIdsSet.has(u.id) ? 'Teacher' : 'Student'),
             is_active: u.is_active,
             is_blocked: u.is_blocked,
+            is_online: isUserOnline(u.id),
             createdAt: u.createdAt
         };
     });
@@ -415,6 +418,8 @@ const getAdminCourses = async (req, res) => {
     const publishedCourses = await courses.count({ where: { status: 'published' } });
     const pendingCourses = await courses.count({ where: { status: 'pending review' } });
     const archivedCourses = await courses.count({ where: { status: 'archived' } });
+    const draftCourses = await courses.count({ where: { status: 'draft' } });
+    const rejectedCourses = await courses.count({ where: { status: 'rejected' } });
 
     // 3. Query all courses with pagination and associations
     const { count, rows: allCourses } = await courses.findAndCountAll({
@@ -453,7 +458,9 @@ const getAdminCourses = async (req, res) => {
                 totalCourses,
                 publishedCourses,
                 pendingCourses,
-                archivedCourses
+                archivedCourses,
+                draftCourses,
+                rejectedCourses
             },
             pagination: {
                 total: count,
@@ -764,6 +771,33 @@ const getAdminPayments = async (req, res) => {
     });
 };
 
+// Refund student payment
+const refundPayment = async (req, res) => {
+    const { id } = req.params;
+
+    const payment = await payments.findByPk(id);
+
+    if (!payment) {
+        throw new AppError('Payment record not found', 404);
+    }
+
+    if (payment.is_refunded) {
+        throw new AppError('Payment has already been refunded', 400);
+    }
+
+    await payment.update({
+        is_refunded: true,
+        refundedAt: new Date(),
+        status: 'REFUNDED'
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Payment refunded successfully',
+        data: payment
+    });
+};
+
 // Get All Teacher Payout Requests with Stats & Pagination (Dashboard View)
 const getAdminPayouts = async (req, res) => {
     const { page = 1, limit = 10, status } = req.query;
@@ -989,11 +1023,73 @@ const updateAdminSettings = async (req, res) => {
     });
 };
 
+const getAdminUserById = async (req, res) => {
+    const { id } = req.params;
+
+    const user = await Users.findOne({
+        where: { id },
+        attributes: ['id', 'fullName', 'userName', 'email', 'phoneNumber', 'gender', 'role', 'is_active', 'is_blocked', 'is_verified', 'createdAt'],
+        include: [
+            {
+                model: user_profiles,
+                as: 'userProfile',
+                attributes: ['id', 'profileUrl', 'bio', 'accountName', 'accountNumber', 'khqr_url', 'commissionRate']
+            }
+        ]
+    });
+
+    if (!user) {
+        throw new AppError('User not found', 404);
+    }
+
+    // Fetch created courses (if any)
+    const createdCourses = await courses.findAll({
+        where: { teacherId: id },
+        attributes: ['id', 'title_en', 'thumbnailUrl', 'price', 'status', 'totalStudents', 'createdAt']
+    });
+
+    // Fetch enrolled courses
+    const enrolledCourses = await enrollments.findAll({
+        where: { userId: id },
+        include: [
+            {
+                model: courses,
+                as: 'course',
+                attributes: ['id', 'title_en', 'thumbnailUrl', 'price'],
+                include: [
+                    {
+                        model: Users,
+                        as: 'teacher',
+                        attributes: ['id', 'fullName']
+                    }
+                ]
+            }
+        ]
+    });
+
+    const isTeacher = createdCourses.length > 0;
+    const mappedUser = {
+        ...user.toJSON(),
+        role: user.role === 'admin' ? 'Admin' : (isTeacher ? 'Teacher' : 'Student')
+    };
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin user details retrieved successfully',
+        data: {
+            user: mappedUser,
+            createdCourses,
+            enrolledCourses
+        }
+    });
+};
+
 module.exports = {
     approveJob,
     rejectJob,
     getDashboardStats,
     getAdminUsers,
+    getAdminUserById,
     toggleBlockUser,
     deleteUser,
     adminCreateUser,
@@ -1012,5 +1108,6 @@ module.exports = {
     getAdminJobById,
     deleteJob,
     getAdminSettings,
-    updateAdminSettings
+    updateAdminSettings,
+    refundPayment
 };

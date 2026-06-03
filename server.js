@@ -10,6 +10,8 @@ const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
 const { startPayoutCron } = require('./src/utils/payoutCron');
+const http = require('http');
+const { initSocket } = require('./src/utils/socket');
 
 const app = express()
 const http = require('http');
@@ -68,6 +70,7 @@ io.on('connection', (socket) => {
   });
 });
 
+initSocket(server);
 app.use(express.json())
 app.use(morgan('dev'));
 app.use(passport.initialize())
