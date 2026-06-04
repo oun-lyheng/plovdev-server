@@ -72,6 +72,44 @@ const getDashboardStats = async (req, res) => {
     
     const openJobs = await JobListing.count({ where: { status: 'published' } });
 
+    // Calculate monthly revenue for the last 6 months dynamically
+    const last6Months = [];
+    for (let i = 5; i >= 0; i--) {
+        const d = new Date();
+        d.setMonth(d.getMonth() - i);
+        const year = d.getFullYear();
+        const month = d.getMonth(); // 0-indexed
+        
+        const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        last6Months.push({
+            month: monthNames[month],
+            year: year,
+            monthNum: month + 1, // 1-indexed
+            val: 0
+        });
+    }
+
+    const allApprovedPayments = await payments.findAll({
+        where: { status: 'APPROVED' },
+        attributes: ['amount', 'createdAt', 'paid_at']
+    });
+
+    allApprovedPayments.forEach(payment => {
+        const paymentDate = new Date(payment.paid_at || payment.createdAt);
+        const pYear = paymentDate.getFullYear();
+        const pMonth = paymentDate.getMonth() + 1; // 1-indexed
+        
+        const target = last6Months.find(m => m.year === pYear && m.monthNum === pMonth);
+        if (target) {
+            target.val += parseFloat(payment.amount);
+        }
+    });
+
+    const revenueTrend = last6Months.map(m => ({
+        month: m.month,
+        val: m.val
+    }));
+
     // 2. Fetch Lists (Top Courses, Top Instructors, Top Students)
     const topCourses = await courses.findAll({
         limit: 6,
@@ -160,7 +198,8 @@ const getDashboardStats = async (req, res) => {
                 totalStudents,
                 totalInstructors,
                 totalRevenue,
-                openJobs
+                openJobs,
+                revenueTrend
             },
             lists: {
                 topCourses,

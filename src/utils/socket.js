@@ -7,9 +7,9 @@ let ioInstance = null;
 const initSocket = (server) => {
   ioInstance = new Server(server, {
     cors: {
-      origin: [process.env.FRONTEND_URL, process.env.NGROK_URL].filter(Boolean),
+      origin: [process.env.FRONTEND_URL, process.env.NGROK_URL, "http://localhost:5173", "http://localhost:5174"].filter(Boolean),
       credentials: true,
-      methods: ["GET", "POST"]
+      methods: ["GET", "POST", "PUT", "PATCH", "DELETE"]
     }
   });
 
