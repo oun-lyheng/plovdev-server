@@ -138,7 +138,83 @@ const getAllEnrollments = async (req, res) => {
     });
 };
 
+// ENROLL IN A FREE COURSE OR REDIRECT TO PAYMENT
+const enrollInCourse = async (req, res) => {
+    try {
+        const { courseId } = req.body;
+        const userId = req.user.id;
+
+        const course = await courses.findOne({ where: { id: courseId, status: "published" } });
+
+        if (!course) {
+            throw new AppError("Course not found!", 404);
+        }
+
+        const coursePrice = parseFloat(course.price || 0);
+
+        // If it's a paid course, they must use the ABA PayWay payment flow
+        if (coursePrice > 0) {
+            return res.status(400).json({
+                status: "payment_required",
+                message: "This is a paid course. Please complete payment to enroll.",
+                price: coursePrice
+            });
+        }
+
+        // Check if enrollment already exists
+        let enrollment = await enrollments.findOne({
+            where: { userId, courseId }
+        });
+
+        if (enrollment) {
+            return res.status(400).json({
+                status: "fail",
+                message: "You are already enrolled in this course."
+            });
+        }
+
+        await sequelize.transaction(async (transaction) => {
+            enrollment = await enrollments.create({
+                userId,
+                courseId,
+                paymentId: null,
+                enrollmentAt: new Date(),
+                isCompleted: false
+            }, { transaction });
+
+            const totalLessons = await lessons.count({
+                include: [{
+                    model: sections,
+                    as: "section",
+                    where: { courseId }
+                }],
+                transaction
+            });
+
+            await course_progress.create({
+                userId,
+                courseId,
+                total_lessons: totalLessons,
+                completed_lessons: 0,
+                percentage: 0,
+                is_completed: false
+            }, { transaction });
+        });
+
+        res.status(201).json({
+            status: "success",
+            message: "Enrolled in free course successfully!"
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: "error",
+            message: error.message
+        });
+    }
+};
+
 module.exports = {
     getMyEnrolledCourses,
-    getAllEnrollments
+    getAllEnrollments,
+    enrollInCourse
 };

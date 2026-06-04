@@ -7,7 +7,7 @@ const { getStudentPurchaseReceiptEmail } = require("../utils/emailTemplates");
 // CREATE PAYMENT
 const createPayment = async (req, res) => {
     try {
-    const { courseId } = req.body;
+    const { courseId, cancel_url, continue_success_url } = req.body;
     const userId = req.user.id;
 
     const course = await courses.findOne({ where: { id: courseId , status : "published"} });
@@ -94,13 +94,14 @@ const createPayment = async (req, res) => {
         phone: user.phoneNumber || "",
         type: "purchase",
         view_type: "popup",
-        payment_option: "card",
-        shipping: "",
+        payment_option: "abapay",
+        shipping: "0.00",
         return_url: encodedReturnUrl,
-        cancel_url: `${process.env.FRONTEND_URL}`,
-        continue_success_url: `${process.env.FRONTEND_URL}`,
+        cancel_url: cancel_url || `${process.env.FRONTEND_URL}`,
+        continue_success_url: continue_success_url || `${process.env.FRONTEND_URL}`,
         currency: "USD",
-        payment_gate: 0
+        payment_gate: 0,
+        skip_success_page: "1"
     };
 
     const hash = await buildPurchaseHash(paymentPayload);
