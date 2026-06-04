@@ -14,7 +14,6 @@ const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
 const app = express()
-const http = require('http');
 const { Server } = require('socket.io');
 
 const server = http.createServer(app);
