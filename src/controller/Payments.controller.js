@@ -78,7 +78,7 @@ const createPayment = async (req, res) => {
     // convert items to base64
     const paywayItems = encodeBase64(paywayItemsJson);
     const encodedReturnUrl = encodeBase64(
-      `${process.env.BACKEND_URL}/payment/webhook`,
+      `${process.env.BACKEND_URL}/payments/webhook`,
     );
 
     // return data
@@ -94,14 +94,14 @@ const createPayment = async (req, res) => {
         phone: user.phoneNumber || "",
         type: "purchase",
         view_type: "popup",
-        payment_option: "abapay",
+        payment_option: "abapay_khqr",
         shipping: "0.00",
         return_url: encodedReturnUrl,
         cancel_url: cancel_url || `${process.env.FRONTEND_URL}`,
         continue_success_url: continue_success_url || `${process.env.FRONTEND_URL}`,
         currency: "USD",
         payment_gate: 0,
-        skip_success_page: "1"
+        skip_success_page: "0"
     };
 
     const hash = await buildPurchaseHash(paymentPayload);

@@ -371,12 +371,37 @@ const getPayoutReceiptEmail = (fullName, payout) => {
 };
 
 const getStudentPurchaseReceiptEmail = (fullName, payment, course) => {
-  const amountStr = parseFloat(payment.amount || 0).toFixed(2);
+  const originalPrice = parseFloat(course.original_price || 0);
+  const paidPrice = parseFloat(payment.amount || 0);
+  const amountStr = paidPrice.toFixed(2);
   const dateStr = new Date(payment.paid_at || new Date()).toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'long',
     day: 'numeric'
   });
+  const frontendUrl = process.env.FRONTEND_URL || "http://localhost:5173";
+
+  let discountRow = '';
+  let subtotalPriceStr = amountStr;
+
+  if (originalPrice > paidPrice) {
+    const discountAmount = originalPrice - paidPrice;
+    const discountPercentage = Math.round((discountAmount / originalPrice) * 100);
+    subtotalPriceStr = originalPrice.toFixed(2);
+    discountRow = `
+      <tr>
+        <td style="font-size: 14px; color: #64748b; padding-bottom: 12px; border-bottom: 1px dashed #e2e8f0;">Discounts (${discountPercentage}% off)</td>
+        <td align="right" style="font-size: 14px; color: #10b981; padding-bottom: 12px; border-bottom: 1px dashed #e2e8f0; font-weight: 600;">-$${discountAmount.toFixed(2)}</td>
+      </tr>
+    `;
+  } else {
+    discountRow = `
+      <tr>
+        <td style="font-size: 14px; color: #64748b; padding-bottom: 12px; border-bottom: 1px dashed #e2e8f0;">Discounts</td>
+        <td align="right" style="font-size: 14px; color: #10b981; padding-bottom: 12px; border-bottom: 1px dashed #e2e8f0; font-weight: 600;">-$0.00</td>
+      </tr>
+    `;
+  }
 
   return `
     <!DOCTYPE html>
@@ -384,126 +409,159 @@ const getStudentPurchaseReceiptEmail = (fullName, payment, course) => {
     <head>
       <meta charset="utf-8">
       <meta name="viewport" content="width=device-width, initial-scale=1.0">
-      <title>Payment Receipt - PlovDev</title>
+      <title>Your PlovDev Purchase Receipt</title>
       <style>
         body {
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-          background-color: #f4f6f8;
+          font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+          background-color: #f8fafc;
           margin: 0;
           padding: 0;
           -webkit-font-smoothing: antialiased;
         }
-        .container {
-          max-width: 600px;
-          margin: 40px auto;
-          background-color: #ffffff;
-          border-radius: 12px;
-          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
-          overflow: hidden;
-          border: 1px solid #eef2f6;
-        }
-        .header {
-          background: linear-gradient(135deg, #FFC107, #FFA000);
-          padding: 30px 20px;
-          text-align: center;
-          color: #1a1a1a;
-        }
-        .header h1 {
-          margin: 0;
-          font-size: 24px;
-          font-weight: 700;
-        }
-        .content {
-          padding: 30px;
-          color: #333333;
-          line-height: 1.6;
-        }
-        .content h2 {
-          margin-top: 0;
-          font-size: 18px;
-          color: #1a1a1a;
-          font-weight: 600;
-        }
-        .receipt-card {
-          background-color: #fcfcfd;
-          border: 1px solid #eef2f6;
-          border-radius: 8px;
-          padding: 20px;
-          margin: 20px 0;
-        }
-        .receipt-row {
-          display: flex;
-          justify-content: space-between;
-          border-bottom: 1px solid #f4f6f8;
-          padding: 8px 0;
-          font-size: 14px;
-        }
-        .receipt-row:last-child {
-          border-bottom: none;
-          font-weight: bold;
-          font-size: 16px;
-          color: #E65100;
-        }
-        .receipt-label {
-          color: #666666;
-        }
-        .receipt-value {
-          color: #1a1a1a;
-          text-align: right;
-        }
-        .footer {
-          background-color: #fafbfc;
-          padding: 20px;
-          text-align: center;
-          border-top: 1px solid #eef2f6;
-          font-size: 12px;
-          color: #888888;
-        }
-        .footer a {
-          color: #E65100;
-          text-decoration: none;
+        @media only screen and (max-width: 600px) {
+          .container {
+            width: 100% !important;
+            margin: 0 !important;
+            border-radius: 0 !important;
+          }
+          .content {
+            padding: 20px !important;
+          }
+          .details-table td {
+            display: block !important;
+            width: 100% !important;
+            box-sizing: border-box !important;
+            padding: 8px 0 !important;
+            text-align: left !important;
+          }
         }
       </style>
     </head>
     <body>
-      <div class="container">
-        <div class="header">
-          <h1>Course Purchase Receipt</h1>
-        </div>
-        <div class="content">
-          <h2>Hello ${fullName},</h2>
-          <p>Thank you for your purchase! We have successfully received your payment. Below is your receipt summary:</p>
-          
-          <div class="receipt-card">
-            <div class="receipt-row">
-              <span class="receipt-label">Transaction ID</span>
-              <span class="receipt-value">${payment.transaction_id}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Date Paid</span>
-              <span class="receipt-value">${dateStr}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Payment Method</span>
-              <span class="receipt-value">${payment.payment_method || 'ABA PAYWAY'}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Item Purchased</span>
-              <span class="receipt-value">${course.title_en}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Total Amount Paid</span>
-              <span class="receipt-value">$${amountStr}</span>
-            </div>
-          </div>
-          
-          <p>You can now log in to the PlovDev portal and start learning! Your course is active on your My Learning dashboard.</p>
-        </div>
-        <div class="footer">
-          <p>© ${new Date().getFullYear()} PlovDev. All rights reserved.</p>
-          <p>Support: <a href="mailto:support@plovdev.com">support@plovdev.com</a></p>
-        </div>
-      </div>
+      <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; padding: 40px 0;">
+        <tr>
+          <td align="center">
+            <table class="container" border="0" cellpadding="0" cellspacing="0" width="600" style="background-color: #ffffff; border-radius: 16px; overflow: hidden; box-shadow: 0 10px 25px -5px rgba(0,0,0,0.05), 0 8px 10px -6px rgba(0,0,0,0.05); border: 1px solid #e2e8f0;">
+              
+              <!-- HEADER BAND -->
+              <tr>
+                <td style="background-color: #0f172a; padding: 32px 40px; text-align: center;">
+                  <table border="0" cellpadding="0" cellspacing="0" width="100%">
+                    <tr>
+                      <td align="center">
+                        <span style="font-size: 24px; font-weight: 800; letter-spacing: -0.5px; color: #FACE1C; font-family: sans-serif;">
+                          Plov<span style="color: #ffffff;">Dev</span>
+                        </span>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+
+              <!-- WELCOME MESSAGE -->
+              <tr>
+                <td class="content" style="padding: 40px 40px 24px 40px;">
+                  <h1 style="margin: 0 0 8px 0; font-size: 22px; font-weight: 800; color: #0f172a; letter-spacing: -0.5px;">
+                    Thank you for your purchase!
+                  </h1>
+                  <p style="margin: 0; font-size: 15px; line-height: 1.6; color: #475569;">
+                    Hi <strong>${fullName}</strong>, we have received your payment. Your course is now fully unlocked. You can find the order details and receipt summary below.
+                  </p>
+                </td>
+              </tr>
+
+              <!-- ORDER METADATA -->
+              <tr>
+                <td style="padding: 0 40px 24px 40px;">
+                  <table class="details-table" border="0" cellpadding="0" cellspacing="0" width="100%" style="border-collapse: collapse; border-top: 1px solid #e2e8f0; border-bottom: 1px solid #e2e8f0; padding: 16px 0;">
+                    <tr>
+                      <td style="padding: 16px 0; font-size: 13px; color: #64748b; line-height: 1.5; width: 33.3%;">
+                        <strong style="color: #0f172a; text-transform: uppercase; font-size: 10px; tracking-wider: 1px; display: block; margin-bottom: 2px;">Receipt No.</strong>
+                        PAY-${payment.id}
+                      </td>
+                      <td style="padding: 16px 0; font-size: 13px; color: #64748b; line-height: 1.5; width: 33.3%;">
+                        <strong style="color: #0f172a; text-transform: uppercase; font-size: 10px; tracking-wider: 1px; display: block; margin-bottom: 2px;">Date Paid</strong>
+                        ${dateStr}
+                      </td>
+                      <td style="padding: 16px 0; font-size: 13px; color: #64748b; line-height: 1.5; width: 33.3%;">
+                        <strong style="color: #0f172a; text-transform: uppercase; font-size: 10px; tracking-wider: 1px; display: block; margin-bottom: 2px;">Payment Method</strong>
+                        ${payment.payment_method || 'ABA PAYWAY'}
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+
+              <!-- ITEM DETAILS CARD -->
+              <tr>
+                <td style="padding: 0 40px 24px 40px;">
+                  <table border="0" cellpadding="0" cellspacing="0" width="100%" style="background-color: #f8fafc; border-radius: 12px; border: 1px solid #f1f5f9; border-collapse: collapse;">
+                    <tr>
+                      <td style="padding: 24px;">
+                        <table border="0" cellpadding="0" cellspacing="0" width="100%">
+                          <tr>
+                            <td style="font-size: 16px; font-weight: 700; color: #0f172a; padding-bottom: 4px;">
+                              ${course.title_en}
+                            </td>
+                            <td align="right" style="font-size: 16px; font-weight: 700; color: #0f172a; vertical-align: top;">
+                              $${amountStr}
+                            </td>
+                          </tr>
+                          <tr>
+                            <td style="font-size: 13px; color: #64748b;">
+                              Instructor: <span style="font-weight: 600; color: #475569;">${course.teacher?.fullName || 'PlovDev Teacher'}</span>
+                            </td>
+                            <td></td>
+                          </tr>
+                        </table>
+                      </td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+
+              <!-- PAYMENT BREAKDOWN -->
+              <tr>
+                <td style="padding: 0 40px 32px 40px;">
+                  <table border="0" cellpadding="0" cellspacing="0" width="100%">
+                    <tr>
+                      <td style="font-size: 14px; color: #64748b; padding-bottom: 8px;">Subtotal</td>
+                      <td align="right" style="font-size: 14px; color: #475569; padding-bottom: 8px;">$${subtotalPriceStr}</td>
+                    </tr>
+                    ${discountRow}
+                    <tr>
+                      <td style="font-size: 16px; font-weight: 800; color: #0f172a; padding-top: 16px;">Total Paid</td>
+                      <td align="right" style="font-size: 20px; font-weight: 800; color: #ca8a04; padding-top: 16px;">$${amountStr}</td>
+                    </tr>
+                  </table>
+                </td>
+              </tr>
+
+              <!-- CALL TO ACTION -->
+              <tr>
+                <td style="padding: 0 40px 40px 40px; text-align: center;">
+                  <a href="${frontendUrl}/course/${course.id}/preview" target="_blank" style="display: inline-block; background-color: #FACE1C; color: #0f172a; text-decoration: none; padding: 14px 32px; font-size: 15px; font-weight: 700; border-radius: 10px; box-shadow: 0 4px 6px -1px rgba(250, 206, 28, 0.2), 0 2px 4px -1px rgba(250, 206, 28, 0.1);">
+                    Start Learning Now
+                  </a>
+                </td>
+              </tr>
+
+              <!-- FOOTER SECTION -->
+              <tr>
+                <td style="background-color: #f1f5f9; padding: 32px 40px; border-top: 1px solid #e2e8f0; text-align: center;">
+                  <p style="margin: 0 0 8px 0; font-size: 13px; color: #475569; line-height: 1.5;">
+                    If you have any questions or did not authorize this purchase, please contact our support team immediately at <a href="mailto:support@plovdev.com" style="color: #ca8a04; text-decoration: none; font-weight: 600;">support@plovdev.com</a>.
+                  </p>
+                  <p style="margin: 0; font-size: 12px; color: #94a3b8;">
+                    © ${new Date().getFullYear()} PlovDev Learning Portal. All rights reserved.
+                  </p>
+                </td>
+              </tr>
+
+            </table>
+          </td>
+        </tr>
+      </table>
     </body>
     </html>
   `;
