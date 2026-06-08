@@ -163,10 +163,15 @@ const updateLesson = async (req, res) => {
 // DELETE LESSON
 const deleteLesson = async (req, res) => {
   try {
-    const { sectionId, lessonId } = req.params;
+    const { lessonId } = req.params;
     const teacherId = req.user.id;
 
-    const section = await sections.findOne({ where: { id: sectionId } });
+    const lesson = await lessons.findOne({ where: { id: lessonId } });
+    if (!lesson) {
+      return res.status(404).json({ message: 'Lesson not found!' });
+    }
+
+    const section = await sections.findOne({ where: { id: lesson.sectionId } });
     if (!section) {
       return res.status(404).json({ message: 'Section not found!' });
     }
@@ -178,11 +183,6 @@ const deleteLesson = async (req, res) => {
     })
     if (!course) {
       return res.status(404).json({ message: 'Course not found!' });
-    }
-
-    const lesson = await lessons.findOne({ where: { id: lessonId, sectionId } });
-    if (!lesson) {
-      return res.status(404).json({ message: 'Lesson not found!' });
     }
 
     if (lesson.videoPublicId) {

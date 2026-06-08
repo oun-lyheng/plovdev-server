@@ -220,7 +220,7 @@ const getAdminUsers = async (req, res) => {
     const totalInstructors = await Users.count({
         where: {
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
             }
         }
     });
@@ -228,7 +228,7 @@ const getAdminUsers = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
             }
         }
     });
@@ -265,12 +265,16 @@ const getAdminUsers = async (req, res) => {
             whereClause.role = 'admin';
         } else if (role === 'instructor') {
             whereClause.id = {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
+            };
+        } else if (role === 'pending_instructor') {
+            whereClause.id = {
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)')
             };
         } else if (role === 'student') {
             whereClause.role = 'user';
             whereClause.id = {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
             };
         }
     }
@@ -285,7 +289,7 @@ const getAdminUsers = async (req, res) => {
             {
                 model: user_profiles,
                 as: 'userProfile',
-                attributes: ['id', 'profileUrl']
+                attributes: ['id', 'profileUrl', 'is_verified', 'accountNumber', 'payoutAccount', 'accountName', 'khqr_url']
             }
         ]
     });
@@ -298,19 +302,33 @@ const getAdminUsers = async (req, res) => {
     });
     const teacherIdsSet = new Set(teacherCourses.map(c => c.teacherId));
 
-    // Map rows to add virtual fields (like role = 'Admin'/'Teacher'/'Student')
+    // Map rows to add virtual fields (like role = 'Instructor'/'Student'/'Pending Instructor')
     const mappedUsers = allUsers.map(u => {
+        let userRole = 'Student';
+        if (u.role === 'admin') {
+            userRole = 'Admin';
+        } else if (u.userProfile && u.userProfile.accountNumber && !u.userProfile.is_verified) {
+            userRole = 'Pending Instructor';
+        } else if (teacherIdsSet.has(u.id) || (u.userProfile && u.userProfile.is_verified)) {
+            userRole = 'Instructor';
+        }
+
         return {
             id: u.id,
             fullName: u.fullName,
             userName: u.userName,
             email: u.email,
             profileUrl: u.userProfile?.profileUrl || null,
-            role: u.role === 'admin' ? 'Admin' : (teacherIdsSet.has(u.id) ? 'Teacher' : 'Student'),
+            role: userRole,
             is_active: u.is_active,
             is_blocked: u.is_blocked,
             is_online: isUserOnline(u.id),
-            createdAt: u.createdAt
+            createdAt: u.createdAt,
+            // Pass payout details for the admin verification display
+            payoutAccount: u.userProfile?.payoutAccount || null,
+            accountNumber: u.userProfile?.accountNumber || null,
+            accountName: u.userProfile?.accountName || null,
+            khqrUrl: u.userProfile?.khqr_url || null
         };
     });
 
@@ -1123,6 +1141,24 @@ const getAdminUserById = async (req, res) => {
     });
 };
 
+// Approve Instructor Profile Verification
+const approveInstructor = async (req, res) => {
+    const { id } = req.params; // userId
+    const profile = await user_profiles.findOne({ where: { userId: id } });
+
+    if (!profile) {
+        throw new AppError('Instructor profile not found', 404);
+    }
+
+    await profile.update({ is_verified: true });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Instructor verified and approved successfully.',
+        data: profile
+    });
+};
+
 module.exports = {
     approveJob,
     rejectJob,
@@ -1148,5 +1184,6 @@ module.exports = {
     deleteJob,
     getAdminSettings,
     updateAdminSettings,
-    refundPayment
+    refundPayment,
+    approveInstructor
 };

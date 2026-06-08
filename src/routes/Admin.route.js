@@ -26,7 +26,8 @@ const {
     deleteJob,
     getAdminSettings,
     updateAdminSettings,
-    refundPayment
+    refundPayment,
+    approveInstructor
 } = require('../controller/Admin.controller');
 
 const { authenticateToken: authenticate, isAdmin } = require('../middlewares/authMiddleware');
@@ -49,6 +50,7 @@ router.get('/users', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getA
 router.get('/users/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminUserById);
 router.post('/users', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, adminCreateUser);
 router.patch('/users/:id/block', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, toggleBlockUser);
+router.patch('/users/:id/verify', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approveInstructor);
 router.delete('/users/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, deleteUser);
 
 // Dashboard Overview Metrics

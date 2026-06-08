@@ -11,7 +11,7 @@ const createCourse = async (req, res) => {
   try {
     const teacherId = req.user.id;
 
-    const { title_en, description, price, original_price, what_you_learn , category_id} =
+    const { title_en, description, price, original_price, what_you_learn , category_id, meta_title, meta_keywords, meta_description} =
       req.body;
 
       // parse to float
@@ -52,6 +52,9 @@ const createCourse = async (req, res) => {
       original_price: parsedOriginalPrice,
       status : "draft" ,
       teacherId,
+      meta_title: meta_title || null,
+      meta_keywords: meta_keywords || null,
+      meta_description: meta_description || null,
     });
 
      if (category_id) {
@@ -106,7 +109,7 @@ const updateCourse = async (req, res) => {
       return res.status(404).json({ message: "Course not found!" });
     }
 
-    const { title_en, description, price, what_you_learn, original_price ,category_id} =
+    const { title_en, description, price, what_you_learn, original_price ,category_id, meta_title, meta_keywords, meta_description} =
       req.body;
 
     // parse to float (falling back to existing course price if fields are not provided in req.body)
@@ -146,6 +149,9 @@ const updateCourse = async (req, res) => {
       what_you_learn: what_you_learn ?? course.what_you_learn,
       thumbnailUrl,
       thumbnailPublicId,
+      meta_title: meta_title !== undefined ? meta_title : course.meta_title,
+      meta_keywords: meta_keywords !== undefined ? meta_keywords : course.meta_keywords,
+      meta_description: meta_description !== undefined ? meta_description : course.meta_description,
     });
 
       if (category_id) {

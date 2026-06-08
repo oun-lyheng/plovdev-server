@@ -124,6 +124,18 @@ module.exports = (sequelize, DataTypes) => {
       rejected_reason: {
         type: DataTypes.TEXT,
         allowNull : true
+      },
+      meta_title: {
+        type: DataTypes.STRING,
+        allowNull: true
+      },
+      meta_keywords: {
+        type: DataTypes.STRING,
+        allowNull: true
+      },
+      meta_description: {
+        type: DataTypes.TEXT,
+        allowNull: true
       }
     },
     {
