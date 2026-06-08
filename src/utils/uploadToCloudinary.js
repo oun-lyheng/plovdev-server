@@ -10,16 +10,23 @@ function uploadBufferImageToCloudinary(buffer, options = {}) {
   });
 }
 
+const { Readable } = require("stream");
+
 function uploadVideoToCloudinary(buffer, options = {}) {
   return new Promise((resolve, reject) => {
-    const stream = cloudinary.uploader.upload_stream(
-      { ...options, resource_type: "video" },
+    const stream = cloudinary.uploader.upload_large_stream(
+      { ...options, resource_type: "video", chunk_size: 6000000 },
       (err, result) => {
         if (err) return reject(err);
         resolve(result);
       }
     );
-    stream.end(buffer);
+    
+    const readable = new Readable();
+    readable._read = () => {};
+    readable.push(buffer);
+    readable.push(null);
+    readable.pipe(stream);
   });
 }
 
