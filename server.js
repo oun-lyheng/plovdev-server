@@ -10,19 +10,13 @@ const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
 const { startPayoutCron } = require('./src/utils/payoutCron');
+const http = require('http');
+const { initSocket } = require('./src/utils/socket');
 
 const app = express()
-const http = require('http');
-const { Server } = require('socket.io');
 
 const server = http.createServer(app);
-const io = new Server(server, {
-  cors: {
-    origin: [process.env.FRONTEND_URL, process.env.NGROK_URL, "http://localhost:5173", "http://localhost:5174"],
-    methods: ["GET", "POST", "PUT", "PATCH", "DELETE"],
-    credentials: true
-  }
-});
+const io = initSocket(server);
 
 // Share io instance with all requests
 app.use((req, res, next) => {
