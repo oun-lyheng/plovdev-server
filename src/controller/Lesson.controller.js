@@ -37,8 +37,8 @@ const createLesson = async (req, res) => {
         folder: 'plovdev/videos',
         resource_type: 'video',
         transformation: [
-          { quality: "auto" },      // Compresses the file size so it loads instantly
-          { fetch_format: "auto" }  // Changes format automatically to whatever is fastest for the user's browser 
+          { quality: "auto:best" },      // Prioritizes text readability and visual fidelity
+          { fetch_format: "auto" }       // Changes format automatically to whatever is fastest for the user's browser 
         ]
       });
       videoUrl = result.secure_url;
@@ -121,8 +121,8 @@ const updateLesson = async (req, res) => {
         folder: 'plovdev/videos',
         resource_type: 'video' ,
         transformation: [
-          { quality: "auto" },      // Compresses the file size so it loads instantly
-          { fetch_format: "auto" }  // Changes format automatically to whatever is fastest for the user's browser
+          { quality: "auto:best" },      // Prioritizes text readability and visual fidelity
+          { fetch_format: "auto" }       // Changes format automatically to whatever is fastest for the user's browser
        ]
       });
       videoUrl = result.secure_url;
