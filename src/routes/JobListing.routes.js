@@ -10,7 +10,8 @@ const {
   applyToJob,
   getRecruiterJobApplications,
   updateApplicationStatus,
-  getAppliedJobIds
+  getAppliedJobIds,
+  createJobCloseFeedback
 } = require('../controller/JobListing.controller');
 const { authenticateToken } = require('../middlewares/authMiddleware');
 
@@ -19,6 +20,7 @@ router.get('/jobs/me', /* #swagger.tags = ['Job-board'] */ authenticateToken, ge
 router.post('/jobs', /* #swagger.tags = ['Job-board'] */ authenticateToken, createJobListing);
 router.patch('/jobs/:id', /* #swagger.tags = ['Job-board'] */ authenticateToken, updateRecruiterJob);
 router.delete('/jobs/:id', /* #swagger.tags = ['Job-board'] */ authenticateToken, deleteRecruiterJob);
+router.post('/jobs/close-feedback', /* #swagger.tags = ['Job-board'] */ authenticateToken, createJobCloseFeedback);
 
 // Job Application Endpoints
 router.post('/jobs/:jobId/apply', /* #swagger.tags = ['Job-applications'] */ authenticateToken, applyToJob);

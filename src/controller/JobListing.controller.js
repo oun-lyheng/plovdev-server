@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { JobListing, JobApplication, Users } = require('../models');
+const { JobListing, JobApplication, Users, JobCloseFeedback } = require('../models');
 const AppError = require('../utils/appError');
 const cloudinary = require('../config/cloudinary');
 const { uploadRawBufferToCloudinary } = require('../utils/uploadToCloudinary');
@@ -439,6 +439,49 @@ const getAppliedJobIds = async (req, res) => {
     }
 };
 
+// POST /api/v1/jobs/close-feedback (Recruiter route to record feedback when closing a job)
+const createJobCloseFeedback = async (req, res) => {
+    try {
+        const { jobId, reason, satisfactionRating, missingQualifications, notes } = req.body;
+
+        if (!reason) {
+            throw new AppError('Closing reason is required', 400);
+        }
+
+        let jobTitle = null;
+        if (jobId) {
+            // Find the job to get its title
+            const job = await JobListing.findOne({
+                where: { id: jobId, userId: req.user.id }
+            });
+            if (job) {
+                jobTitle = job.title;
+            }
+        }
+
+        const feedback = await JobCloseFeedback.create({
+            userId: req.user.id,
+            jobId: jobId ? parseInt(jobId) : null,
+            jobTitle,
+            reason,
+            satisfactionRating: satisfactionRating ? parseInt(satisfactionRating) : null,
+            missingQualifications: missingQualifications || [],
+            notes: notes || null
+        });
+
+        res.status(201).json({
+            status: 'success',
+            message: 'Feedback submitted successfully',
+            data: feedback
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
 module.exports = {
     getJobListings,
     getJobListingById,
@@ -449,5 +492,6 @@ module.exports = {
     applyToJob,
     getRecruiterJobApplications,
     updateApplicationStatus,
-    getAppliedJobIds
+    getAppliedJobIds,
+    createJobCloseFeedback
 };
