@@ -190,6 +190,48 @@ const getDashboardStats = async (req, res) => {
         subQuery: false
     });
 
+    const pendingJobs = await JobListing.findAll({
+        where: { status: 'pending review' },
+        attributes: ['id', 'title', 'company_name', 'createdAt']
+    });
+
+    const pendingCourses = await courses.findAll({
+        where: { status: 'pending review' },
+        attributes: ['id', 'title_en', 'createdAt']
+    });
+
+    const pendingPayouts = await TeacherPayout.findAll({
+        where: { status: 'PENDING' },
+        attributes: ['id', 'netPayout', 'createdAt'],
+        include: [{ model: Users, as: 'teacher', attributes: ['fullName'] }]
+    });
+
+    const todayISO = new Date().toISOString();
+
+    const pendingEvents = [
+        ...pendingJobs.map(job => ({
+            id: `job-${job.id}`,
+            type: 'job',
+            title: `Job Approval: ${job.title} (${job.company_name})`,
+            date: todayISO,
+            submittedAt: job.createdAt
+        })),
+        ...pendingCourses.map(course => ({
+            id: `course-${course.id}`,
+            type: 'course',
+            title: `Course Review: ${course.title_en}`,
+            date: todayISO,
+            submittedAt: course.createdAt
+        })),
+        ...pendingPayouts.map(payout => ({
+            id: `payout-${payout.id}`,
+            type: 'payout',
+            title: `Payout Request: $${parseFloat(payout.netPayout || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${payout.teacher?.fullName || 'Unknown'})`,
+            date: todayISO,
+            submittedAt: payout.createdAt
+        }))
+    ];
+
     res.status(200).json({
         status: 'success',
         message: 'Dashboard metrics and lists retrieved successfully',
@@ -208,7 +250,8 @@ const getDashboardStats = async (req, res) => {
                 topCourses,
                 topInstructors,
                 topStudents
-            }
+            },
+            pendingEvents
         }
     });
 };
