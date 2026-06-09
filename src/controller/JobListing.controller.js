@@ -2,7 +2,7 @@ const { Op } = require('sequelize');
 const { JobListing, JobApplication, Users, JobCloseFeedback } = require('../models');
 const AppError = require('../utils/appError');
 const cloudinary = require('../config/cloudinary');
-const { uploadRawBufferToCloudinary } = require('../utils/uploadToCloudinary');
+const { uploadBufferImageToCloudinary } = require('../utils/uploadToCloudinary');
 
 // GET /api/v1/jobs (Public route for students/guests)
 const getJobListings = async (req, res) => {
@@ -301,11 +301,12 @@ const applyToJob = async (req, res) => {
                 const base64Data = cv.split(';base64,').pop();
                 const buffer = Buffer.from(base64Data, 'base64');
 
-                // Generate a unique filename to ensure the raw file gets a .pdf suffix on Cloudinary
-                const uniqueFilename = `cv_${req.user.id}_${jobId}_${Date.now()}.pdf`;
-                const uploadResult = await uploadRawBufferToCloudinary(buffer, {
+                // Generate a unique filename and upload as image resource so it can be previewed inline
+                const uniqueFilename = `cv_${req.user.id}_${jobId}_${Date.now()}`;
+                const uploadResult = await uploadBufferImageToCloudinary(buffer, {
                     folder: 'job_applications_cv',
-                    public_id: uniqueFilename
+                    public_id: uniqueFilename,
+                    resource_type: 'image'
                 });
                 cvUrl = uploadResult.secure_url;
             } catch (uploadError) {
