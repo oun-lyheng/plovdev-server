@@ -26,7 +26,10 @@ const {
     deleteJob,
     getAdminSettings,
     updateAdminSettings,
-    refundPayment
+    refundPayment,
+    approveInstructor,
+    getWithdrawalSurveys,
+    purgeCourse
 } = require('../controller/Admin.controller');
 
 const { authenticateToken: authenticate, isAdmin } = require('../middlewares/authMiddleware');
@@ -49,7 +52,9 @@ router.get('/users', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getA
 router.get('/users/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminUserById);
 router.post('/users', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, adminCreateUser);
 router.patch('/users/:id/block', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, toggleBlockUser);
+router.patch('/users/:id/verify', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approveInstructor);
 router.delete('/users/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, deleteUser);
+router.get('/withdrawal-surveys', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getWithdrawalSurveys);
 
 // Dashboard Overview Metrics
 router.get('/dashboard', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getDashboardStats);
@@ -69,6 +74,7 @@ router.get('/courses/:id', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin
 router.patch('/courses/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approveCourse);
 router.patch('/courses/:id/reject', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, rejectCourse);
 router.patch('/courses/:id/request-change', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, requestChangeCourse);
+router.delete('/courses/:id/purge', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, purgeCourse);
 
 // Payout Approvals
 router.get('/payouts/pending', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getPendingPayouts);

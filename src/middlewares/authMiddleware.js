@@ -24,7 +24,7 @@ const authenticateToken = async (req, res, next) => {
     }
 
     const user = await Users.findByPk(decoded.id, {
-      attributes: ["id", "is_active", "is_blocked", "role"],
+      attributes: ["id", "is_active", "is_blocked", "role", "password_changed_at"],
     });
 
     if (!user) {
@@ -33,6 +33,15 @@ const authenticateToken = async (req, res, next) => {
 
     if (!user.is_active || user.is_blocked) {
       return res.status(403).json({ message: "Your account has been suspended!" });
+    }
+
+    // Reject access tokens issued BEFORE a password change / reset
+    // JWT iat is in seconds; password_changed_at is a JS Date (ms)
+    if (user.password_changed_at) {
+      const tokenIssuedAt = decoded.iat * 1000;
+      if (tokenIssuedAt < user.password_changed_at.getTime()) {
+        return res.status(401).json({ message: "Session expired. Please login again." });
+      }
     }
 
     req.user = {
@@ -81,9 +90,30 @@ const isEnrolled = async (req, res, next) => {
   }
 };
 
+const isInstructor = async (req, res, next) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ message: "Unauthorized!" });
+    }
+    // Admins bypass instructor checks
+    if (req.user.role === 'admin') {
+      return next();
+    }
+    const { user_profiles } = require("../models");
+    const profile = await user_profiles.findOne({ where: { userId: req.user.id } });
+    if (!profile || !profile.is_verified) {
+      return res.status(403).json({ message: "Access denied! Instructor verification required." });
+    }
+    next();
+  } catch {
+    res.status(500).json({ message: "Internal server error" });
+  }
+};
+
 module.exports = {
   authenticateToken,
   authorizeRoles,
   isAdmin,
   isEnrolled,
+  isInstructor,
 };

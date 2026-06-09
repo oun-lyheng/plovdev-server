@@ -71,11 +71,13 @@ const getDashboardStats = async (req, res) => {
     const totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
     
     const openJobs = await JobListing.count({ where: { status: 'published' } });
+    const retiredCourses = await courses.count({ where: { status: 'retired' } });
 
     // Calculate monthly revenue for the last 6 months dynamically
     const last6Months = [];
     for (let i = 5; i >= 0; i--) {
         const d = new Date();
+        d.setDate(1); // Set to 1st of month to avoid month-end overflow bugs (e.g. May 31st to February)
         d.setMonth(d.getMonth() - i);
         const year = d.getFullYear();
         const month = d.getMonth(); // 0-indexed
@@ -199,7 +201,8 @@ const getDashboardStats = async (req, res) => {
                 totalInstructors,
                 totalRevenue,
                 openJobs,
-                revenueTrend
+                revenueTrend,
+                retiredCourses
             },
             lists: {
                 topCourses,
@@ -220,7 +223,7 @@ const getAdminUsers = async (req, res) => {
     const totalInstructors = await Users.count({
         where: {
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
             }
         }
     });
@@ -228,7 +231,7 @@ const getAdminUsers = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
             }
         }
     });
@@ -265,12 +268,16 @@ const getAdminUsers = async (req, res) => {
             whereClause.role = 'admin';
         } else if (role === 'instructor') {
             whereClause.id = {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
+            };
+        } else if (role === 'pending_instructor') {
+            whereClause.id = {
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)')
             };
         } else if (role === 'student') {
             whereClause.role = 'user';
             whereClause.id = {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
             };
         }
     }
@@ -285,7 +292,7 @@ const getAdminUsers = async (req, res) => {
             {
                 model: user_profiles,
                 as: 'userProfile',
-                attributes: ['id', 'profileUrl']
+                attributes: ['id', 'profileUrl', 'is_verified', 'accountNumber', 'payoutAccount', 'accountName', 'khqr_url']
             }
         ]
     });
@@ -298,19 +305,33 @@ const getAdminUsers = async (req, res) => {
     });
     const teacherIdsSet = new Set(teacherCourses.map(c => c.teacherId));
 
-    // Map rows to add virtual fields (like role = 'Admin'/'Teacher'/'Student')
+    // Map rows to add virtual fields (like role = 'Instructor'/'Student'/'Pending Instructor')
     const mappedUsers = allUsers.map(u => {
+        let userRole = 'Student';
+        if (u.role === 'admin') {
+            userRole = 'Admin';
+        } else if (u.userProfile && u.userProfile.accountNumber && !u.userProfile.is_verified) {
+            userRole = 'Pending Instructor';
+        } else if (teacherIdsSet.has(u.id) || (u.userProfile && u.userProfile.is_verified)) {
+            userRole = 'Instructor';
+        }
+
         return {
             id: u.id,
             fullName: u.fullName,
             userName: u.userName,
             email: u.email,
             profileUrl: u.userProfile?.profileUrl || null,
-            role: u.role === 'admin' ? 'Admin' : (teacherIdsSet.has(u.id) ? 'Teacher' : 'Student'),
+            role: userRole,
             is_active: u.is_active,
             is_blocked: u.is_blocked,
             is_online: isUserOnline(u.id),
-            createdAt: u.createdAt
+            createdAt: u.createdAt,
+            // Pass payout details for the admin verification display
+            payoutAccount: u.userProfile?.payoutAccount || null,
+            accountNumber: u.userProfile?.accountNumber || null,
+            accountName: u.userProfile?.accountName || null,
+            khqrUrl: u.userProfile?.khqr_url || null
         };
     });
 
@@ -442,13 +463,22 @@ const getAdminCourses = async (req, res) => {
     }
 
     if (search) {
+        // Safe parameterization: Fetch matching teacher IDs first using standard Sequelize search queries
+        const matchingTeachers = await Users.findAll({
+            where: {
+                [Op.or]: [
+                    { fullName: { [Op.iLike]: `%${search}%` } },
+                    { email: { [Op.iLike]: `%${search}%` } }
+                ]
+            },
+            attributes: ['id'],
+            raw: true
+        });
+        const matchingTeacherIds = matchingTeachers.map(t => t.id);
+
         whereClause[Op.or] = [
             { title_en: { [Op.iLike]: `%${search}%` } },
-            {
-                teacherId: {
-                    [Op.in]: sequelize.literal(`(SELECT "id" FROM "Users" WHERE "fullName" ILIKE '%${search}%' OR "email" ILIKE '%${search}%')`)
-                }
-            }
+            { teacherId: { [Op.in]: matchingTeacherIds } }
         ];
     }
 
@@ -459,34 +489,35 @@ const getAdminCourses = async (req, res) => {
     const archivedCourses = await courses.count({ where: { status: 'archived' } });
     const draftCourses = await courses.count({ where: { status: 'draft' } });
     const rejectedCourses = await courses.count({ where: { status: 'rejected' } });
+    const retiredCourses = await courses.count({ where: { status: 'retired' } });
 
     // 3. Query all courses with pagination and associations
     const { count, rows: allCourses } = await courses.findAndCountAll({
-        where: whereClause,
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        distinct: true,
-        order: [['createdAt', 'DESC']],
-        include: [
+      where: whereClause,
+      limit: parseInt(limit),
+      offset: parseInt(offset),
+      distinct: true,
+      order: [['createdAt', 'DESC']],
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName', 'email'],
+          include: [
             {
-                model: Users,
-                as: 'teacher',
-                attributes: ['id', 'fullName', 'userName', 'email'],
-                include: [
-                    {
-                        model: user_profiles,
-                        as: 'userProfile',
-                        attributes: ['profileUrl']
-                    }
-                ]
-            },
-            {
-                model: categories,
-                as: 'category',
-                attributes: ['id', 'name'],
-                through: { attributes: [] }
+              model: user_profiles,
+              as: 'userProfile',
+              attributes: ['profileUrl']
             }
-        ]
+          ]
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name'],
+          through: { attributes: [] }
+        }
+      ]
     });
 
     res.status(200).json({
@@ -499,7 +530,8 @@ const getAdminCourses = async (req, res) => {
                 pendingCourses,
                 archivedCourses,
                 draftCourses,
-                rejectedCourses
+                rejectedCourses,
+                retiredCourses
             },
             pagination: {
                 total: count,
@@ -1123,6 +1155,130 @@ const getAdminUserById = async (req, res) => {
     });
 };
 
+// Approve Instructor Profile Verification
+const approveInstructor = async (req, res) => {
+    const { id } = req.params; // userId
+    const profile = await user_profiles.findOne({ where: { userId: id } });
+
+    if (!profile) {
+        throw new AppError('Instructor profile not found', 404);
+    }
+
+    await profile.update({ is_verified: true });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Instructor verified and approved successfully.',
+        data: profile
+    });
+};
+
+// Get All Account Withdrawal Surveys
+const getWithdrawalSurveys = async (req, res) => {
+    const db = require('../models');
+    const surveys = await db.WithdrawalSurvey.findAll({
+        order: [['createdAt', 'DESC']]
+    });
+    res.status(200).json({
+        status: 'success',
+        message: 'Withdrawal surveys retrieved successfully',
+        data: surveys
+    });
+};
+
+// Purge Retired Course permanently (and B2/Cloudinary assets)
+const purgeCourse = async (req, res) => {
+    const { id } = req.params;
+    const db = require('../models');
+    const { courses, sections, lessons, enrollments, payments, LessonProgress } = db;
+
+    const course = await courses.findOne({
+        where: { id, status: 'retired' }
+    });
+
+    if (!course) {
+        throw new AppError('Retired course not found', 404);
+    }
+
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
+    const cloudinary = require("../config/cloudinary");
+
+    // 1. Delete all sections and lessons assets asynchronously
+    const allSections = await sections.findAll({ where: { courseId: id } });
+    for (let section of allSections) {
+        const allLessons = await lessons.findAll({ where: { sectionId: section.id } });
+        for (let lesson of allLessons) {
+            if (lesson.videoPublicId) {
+                const videoUrl = lesson.videoUrl;
+                const videoPublicId = lesson.videoPublicId;
+                setImmediate(async () => {
+                    try {
+                        await deleteVideoAsset(videoUrl, videoPublicId);
+                    } catch (err) {
+                        console.error("[Cleanup] Purge: Failed to delete lesson video:", err.message);
+                    }
+                });
+            }
+        }
+    }
+
+    // 2. Delete thumbnail asynchronously
+    if (course.thumbnailPublicId) {
+        const thumbnailPublicId = course.thumbnailPublicId;
+        setImmediate(async () => {
+            try {
+                await cloudinary.uploader.destroy(thumbnailPublicId);
+            } catch (err) {
+                console.error("[Cleanup] Purge: Failed to delete thumbnail:", err.message);
+            }
+        });
+    }
+
+    // 3. Database purge in a transaction
+    await sequelize.transaction(async (t) => {
+        const sectionIds = allSections.map(s => s.id);
+        if (sectionIds.length > 0) {
+            const lessonsInSections = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
+            const lessonIds = lessonsInSections.map(l => l.id);
+            if (lessonIds.length > 0) {
+                await LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+                const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+                const qapostIds = qaposts.map((q) => q.id);
+                if (qapostIds.length > 0) {
+                    await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
+                    await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+                }
+                await lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
+            }
+            await sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
+        }
+
+        const quizzes = await db.Quiz.findAll({ where: { courseId: id }, transaction: t });
+        const quizIds = quizzes.map((q) => q.id);
+        if (quizIds.length > 0) {
+            await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
+        }
+
+        await db.course_categories.destroy({ where: { courseId: id }, transaction: t });
+        await enrollments.destroy({ where: { courseId: id }, transaction: t });
+        await db.course_progress.destroy({ where: { courseId: id }, transaction: t });
+        await payments.destroy({ where: { courseId: id }, transaction: t });
+        await db.Review.destroy({ where: { courseId: id }, transaction: t });
+        await db.Wishlist.destroy({ where: { courseId: id }, transaction: t });
+        if (db.Certificate) await db.Certificate.destroy({ where: { courseId: id }, transaction: t });
+        if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: id }, transaction: t });
+
+        await course.destroy({ transaction: t });
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Course permanently purged and all files deleted successfully.'
+    });
+};
+
 module.exports = {
     approveJob,
     rejectJob,
@@ -1148,5 +1304,8 @@ module.exports = {
     deleteJob,
     getAdminSettings,
     updateAdminSettings,
-    refundPayment
+    refundPayment,
+    approveInstructor,
+    getWithdrawalSurveys,
+    purgeCourse
 };

@@ -98,11 +98,12 @@ const deleteSection = async (req, res) => {
       return res.status(404).json({ message: 'Section not found!' });
     }
 
-    // DELETE LESSON VIDEOS FROM CLOUDINARY FIRST
+    // DELETE LESSON VIDEOS FROM CLOUDINARY/B2 FIRST
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
     const lessonList = await lessons.findAll({ where: { sectionId } })
     for (let lesson of lessonList) {
       if (lesson.videoPublicId) {
-        await cloudinary.uploader.destroy(lesson.videoPublicId, { resource_type: 'video' })
+        await deleteVideoAsset(lesson.videoUrl, lesson.videoPublicId);
       }
     }
 

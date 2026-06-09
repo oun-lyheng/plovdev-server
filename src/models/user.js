@@ -105,6 +105,11 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.ENUM("admin" , "user"),
         defaultValue: "user",
       },
+      password_changed_at: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null,
+      },
     },
     {
       sequelize,

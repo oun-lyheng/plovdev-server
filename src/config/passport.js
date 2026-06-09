@@ -14,10 +14,13 @@ passport.use(new GoogleStrategy({
       
       // 1. Check existing user first (Fast)
       const start = Date.now();
-      let user = await Users.findOne({ where: { email } ,   attributes: ['id', 'role', 'google_id']  });
+      let user = await Users.findOne({ where: { email } ,   attributes: ['id', 'role', 'google_id', 'auth_provider']  });
       console.log('DB lookup took:', Date.now() - start, 'ms');
 
       if (user) {
+        if (user.auth_provider === 'local') {
+          return done(new Error('email_exists_local'), null);
+        }
         if (!user.google_id) {
           await user.update({ google_id: profile.id, auth_provider: 'google' });
         }
