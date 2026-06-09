@@ -42,6 +42,7 @@
     "sequelize-cli": "^6.6.5",
     "slugify": "^1.6.9",
     "socket.io": "^4.8.3",
+    "stripe": "^22.2.0",
     "swagger-autogen": "^2.23.7",
     "swagger-ui-express": "^5.0.1",
     "validator": "^13.15.35"

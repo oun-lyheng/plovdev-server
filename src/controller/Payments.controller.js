@@ -156,6 +156,112 @@ const  checkoutTransactions = async (req, res) => {
         throw new AppError("Access denied! You do not own this payment record", 403);
     }
 
+    if (payment.payment_method === 'STRIPE' || tranId.startsWith("pi_")) {
+        const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+        try {
+            const paymentIntent = await stripe.paymentIntents.retrieve(tranId);
+            
+            if (paymentIntent.status === "succeeded") {
+                if (payment.status !== "APPROVED") {
+                    await sequelize.transaction(async (transaction) => {
+                        await payment.update({
+                            status: "APPROVED",
+                            paid_at: new Date(paymentIntent.created * 1000) || new Date()
+                        }, { transaction });
+
+                        if (payment.courseId) {
+                            let enrollment = await enrollments.findOne({
+                                where: { userId: payment.userId, courseId: payment.courseId },
+                                transaction
+                            });
+
+                            let created = false;
+                            if (!enrollment) {
+                                enrollment = await enrollments.create({
+                                    userId: payment.userId,
+                                    courseId: payment.courseId,
+                                    paymentId: payment.id,
+                                    enrollmentAt: new Date(),
+                                    isCompleted: false
+                                }, { transaction });
+                                created = true;
+                            }
+
+                            if (created) {
+                                const totalLessons = await lessons.count({
+                                    include: [{
+                                        model: sections,
+                                        as: "section",
+                                        where: { courseId: payment.courseId }
+                                    }],
+                                    transaction
+                                });
+
+                                await course_progress.create({
+                                    userId: payment.userId,
+                                    courseId: payment.courseId,
+                                    total_lessons: totalLessons,
+                                    completed_lessons: 0,
+                                    percentage: 0,
+                                    is_completed: false
+                                }, { transaction });
+                            }
+
+                            const user = await Users.findByPk(payment.userId, { transaction });
+                            const course = await courses.findByPk(payment.courseId, { transaction });
+
+                            await admin_notifications.create({
+                                title: "New Student Enrollment",
+                                message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
+                                is_read: false,
+                                userId: payment.userId,
+                                courseId: payment.courseId
+                            }, { transaction });
+
+                            if (user && user.email) {
+                                try {
+                                    await sendEmail(
+                                        user.email,
+                                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                        getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                    );
+                                } catch (emailErr) {
+                                    console.error("Failed to send student receipt email:", emailErr.message);
+                                }
+                            }
+                        }
+                    });
+                }
+            } else if (paymentIntent.status === "requires_payment_method" || paymentIntent.status === "canceled") {
+                await payment.update({ status: "DECLINED" });
+            }
+
+            const updatedPayment = await payments.findOne({
+                where: { id: payment.id },
+                include: [{
+                    model: courses,
+                    as: "course"
+                }]
+            });
+
+            return res.status(200).json({
+                status: "success",
+                message: "Checkout data:",
+                data: {
+                    payment: updatedPayment,
+                    stripe: {
+                        id: paymentIntent.id,
+                        status: paymentIntent.status
+                    }
+                }
+            });
+
+        } catch (stripeErr) {
+            console.error("Failed to retrieve Stripe PaymentIntent:", stripeErr);
+            throw new AppError(`Stripe error: ${stripeErr.message}`, 502);
+        }
+    }
+
     const req_time = getReqTime();
     const merchant_id = process.env.ABA_PAYWAY_MERCHANT_ID
     const tran_id = payment.transaction_id
@@ -430,8 +536,90 @@ const handlePaymentWebhook = async (req, res) => {
     res.status(200).send("OK");
 };
 
+const createPaymentIntent = async (req, res) => {
+    try {
+        const { amount, courseId } = req.body;
+        const userId = req.user.id;
+
+        let stripeAmount = amount;
+        let selectedCourse = null;
+
+        if (courseId) {
+            selectedCourse = await courses.findOne({ where: { id: courseId, status: "published" } });
+            if (!selectedCourse) {
+                return res.status(404).json({ message: "Course not found or not published" });
+            }
+            stripeAmount = parseFloat(selectedCourse.price || 0);
+        }
+
+        if (!stripeAmount || stripeAmount <= 0) {
+            return res.status(400).json({ message: "Invalid payment amount" });
+        }
+
+        let payment = null;
+        if (courseId && selectedCourse) {
+            payment = await payments.findOne({
+                where: { courseId, userId }
+            });
+
+            if (payment && payment.status === 'APPROVED') {
+                return res.status(400).json({ message: "You have already purchased this course" });
+            }
+        }
+
+        const calculateCommission = parseFloat((stripeAmount * 0.40).toFixed(2));
+        const calculateTeacherPayout = parseFloat((stripeAmount * 0.60).toFixed(2));
+
+        const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+        const paymentIntent = await stripe.paymentIntents.create({
+            amount: Math.round(stripeAmount * 100),
+            currency: "usd",
+            automatic_payment_methods: { enabled: true },
+            metadata: {
+                userId: userId.toString(),
+                courseId: courseId ? courseId.toString() : ""
+            }
+        });
+
+        if (payment) {
+            await payment.update({
+                transaction_id: paymentIntent.id,
+                amount: stripeAmount,
+                commission: calculateCommission,
+                teacherPayout: calculateTeacherPayout,
+                payment_method: "STRIPE",
+                status: "PENDING"
+            });
+        } else {
+            await payments.create({
+                amount: stripeAmount,
+                commission: calculateCommission,
+                teacherPayout: calculateTeacherPayout,
+                status: "PENDING",
+                transaction_id: paymentIntent.id,
+                payment_method: "STRIPE",
+                is_refunded: false,
+                userId: userId,
+                courseId: courseId || null
+            });
+        }
+
+        res.status(201).json({
+            status: "success",
+            clientSecret: paymentIntent.client_secret
+        });
+
+    } catch (error) {
+        console.error("Error creating stripe payment intent:", error);
+        res.status(500).json({
+            message: error.message
+        });
+    }
+};
+
 module.exports = {
     createPayment,
     checkoutTransactions,
-    handlePaymentWebhook
+    handlePaymentWebhook,
+    createPaymentIntent
 };
