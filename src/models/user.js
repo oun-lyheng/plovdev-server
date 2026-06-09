@@ -51,6 +51,14 @@ module.exports = (sequelize, DataTypes) => {
         foreignKey: "userId",
         as: "wishlist",
       });
+      this.hasMany(models.JobListing, {
+        foreignKey: "userId",
+        as: "jobListings",
+      });
+      this.hasMany(models.JobApplication, {
+        foreignKey: "userId",
+        as: "jobApplications",
+      });
     }
   }
 
