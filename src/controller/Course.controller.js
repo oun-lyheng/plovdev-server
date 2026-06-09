@@ -371,6 +371,7 @@ const viewCourseById = async (req, res) => {
 
     // Check if user is logged in and enrolled
     let isUserEnrolled = false;
+    let isAdmin = false;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
@@ -383,6 +384,9 @@ const viewCourseById = async (req, res) => {
           if (enrollment) {
             isUserEnrolled = true;
           }
+          if (decoded.role === 'admin') {
+            isAdmin = true;
+          }
         }
       } catch (err) {
         // Ignore invalid tokens, treat user as guest
@@ -390,7 +394,7 @@ const viewCourseById = async (req, res) => {
     }
 
     const course = await courses.findOne({
-      where: { id: courseId , status : "published" },
+      where: { id: courseId , status: { [Op.in]: ["published", "retired"] } },
       include: [
         {
           model: Users,
@@ -444,6 +448,10 @@ const viewCourseById = async (req, res) => {
       return res.status(404).json({ message: "Course not found!" });
     }
 
+    if (course.status === "retired" && !isUserEnrolled && !isAdmin) {
+      return res.status(403).json({ message: "This course has been retired and is only accessible to enrolled students." });
+    }
+
     const courseJson = course.toJSON();
 
     // Hide video URLs for non-free-preview lessons if the user is not enrolled
@@ -488,20 +496,43 @@ const deleteCourse = async (req, res) => {
       return res.status(404).json({ message: 'Course not found!' })
     }
 
-    // DELETE ALL LESSON VIDEOS FROM CLOUDINARY
+    // CHECK ACTIVE ENROLLMENTS
+    const enrollmentsCount = await enrollments.count({ where: { courseId } });
+    if (enrollmentsCount > 0) {
+      await course.update({ status: 'retired' });
+      return res.json({ message: 'Course has active student enrollments. It has been retired and unlisted from the catalog.' });
+    }
+
+    // DELETE ALL LESSON VIDEOS FROM CLOUDINARY/B2 ASYNC
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
     const allSections = await sections.findAll({ where: { courseId } })
     for (let section of allSections) {
       const allLessons = await lessons.findAll({ where: { sectionId: section.id } })
       for (let lesson of allLessons) {
         if (lesson.videoPublicId) {
-          await cloudinary.uploader.destroy(lesson.videoPublicId, { resource_type: 'video' })
+          const videoUrl = lesson.videoUrl;
+          const videoPublicId = lesson.videoPublicId;
+          setImmediate(async () => {
+            try {
+              await deleteVideoAsset(videoUrl, videoPublicId);
+            } catch (err) {
+              console.error("[Cleanup] Failed to delete lesson video:", err.message);
+            }
+          });
         }
       }
     }
 
     // DELETE THUMBNAIL FROM CLOUDINARY
     if (course.thumbnailPublicId) {
-      await cloudinary.uploader.destroy(course.thumbnailPublicId)
+      const thumbnailPublicId = course.thumbnailPublicId;
+      setImmediate(async () => {
+        try {
+          await cloudinary.uploader.destroy(thumbnailPublicId);
+        } catch (err) {
+          console.error("[Cleanup] Failed to delete thumbnail:", err.message);
+        }
+      });
     }
 
     // DELETE COURSE (CASCADE deletes sections and lessons from DB)
@@ -546,44 +577,50 @@ const submitCourse = async (req, res) => {
       status : "pending review"
     })
 
-    // Send course submission email to admins if enabled
-    const fs = require('fs');
-    const path = require('path');
-    const settingsPath = path.join(__dirname, '../config/adminSettings.json');
-    let emailNewCourse = true;
-    try {
-        if (fs.existsSync(settingsPath)) {
-            const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-            emailNewCourse = settings.emailNewCourse !== false;
-        }
-    } catch (e) {
-        // default to true
-    }
+    res.json({ message: 'Course submitted for review successfully!' });
 
-    if (emailNewCourse) {
-        const { Users } = require('../models');
-        const admins = await Users.findAll({ where: { role: 'admin' } });
-        const { getAdminCourseSubmissionNotificationEmail } = require('../utils/emailTemplates');
-        const sendEmail = require('../utils/sendEmail');
-        
-        const teacher = await Users.findByPk(teacherId);
+    // Send course submission email to admins asynchronously in the background
+    setImmediate(async () => {
+        try {
+            const fs = require('fs');
+            const path = require('path');
+            const settingsPath = path.join(__dirname, '../config/adminSettings.json');
+            let emailNewCourse = true;
+            try {
+                if (fs.existsSync(settingsPath)) {
+                    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+                    emailNewCourse = settings.emailNewCourse !== false;
+                }
+            } catch (e) {
+                // default to true
+            }
 
-        for (const admin of admins) {
-            if (admin.email) {
-                try {
-                    await sendEmail(
-                        admin.email,
-                        `PlovDev Admin - New Course Submitted for Review`,
-                        getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
-                    );
-                } catch (err) {
-                    console.error("Failed to send admin course submission notification:", err.message);
+            if (emailNewCourse) {
+                const { Users } = require('../models');
+                const admins = await Users.findAll({ where: { role: 'admin' } });
+                const { getAdminCourseSubmissionNotificationEmail } = require('../utils/emailTemplates');
+                const sendEmail = require('../utils/sendEmail');
+                
+                const teacher = await Users.findByPk(teacherId);
+
+                for (const admin of admins) {
+                    if (admin.email) {
+                        try {
+                            await sendEmail(
+                                admin.email,
+                                `PlovDev Admin - New Course Submitted for Review`,
+                                getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
+                            );
+                        } catch (err) {
+                            console.error("Failed to send admin course submission notification:", err.message);
+                        }
+                    }
                 }
             }
+        } catch (emailErr) {
+            console.error("Failed to send admin notifications:", emailErr.message);
         }
-    }
-
-    res.json({ message: 'Course submitted for review successfully!' })
+    });
 
   } catch (error) {
     res.status(500).json({ messageError: error.message })
@@ -658,9 +695,10 @@ const viewCourseContent = async (req, res) => {
   try {
     const { courseId } = req.params
     const userId = req.user.id
+    const userRole = req.user.role
 
     const course = await courses.findOne({
-      where: { id: courseId, status : "published" },
+      where: { id: courseId, status: { [Op.in]: ["published", "retired"] } },
       include: [
         {
           model: Users,
@@ -684,6 +722,13 @@ const viewCourseContent = async (req, res) => {
 
     if (!course) {
       return res.status(404).json({ message: 'Course not found!' })
+    }
+
+    if (course.status === "retired" && userRole !== 'admin') {
+      const isEnrolled = await enrollments.findOne({ where: { userId, courseId } });
+      if (!isEnrolled) {
+        return res.status(403).json({ message: "This course has been retired and is only accessible to enrolled students." });
+      }
     }
 
     res.json({
@@ -992,6 +1037,160 @@ const createQaReply = async (req, res) => {
   }
 };
 
+// ─────────────────────────────────────────────────────────────────────────────
+// ASYNC COURSE CREATION (background file uploads)
+// POST /api/v1/courses/async-create
+//
+// Accepts a single multipart request with:
+//   - meta      : JSON string with all course/section/lesson metadata
+//   - thumbnail : (optional) image file
+//   - video_0, video_1, ... : (optional) lesson video files in order
+//
+// Responds immediately with { jobId, courseId } so the user can navigate away.
+// All Cloudinary uploads happen in the background via setImmediate().
+// ─────────────────────────────────────────────────────────────────────────────
+const { processUploadJob } = require("../utils/backgroundUpload");
+const { UploadJob } = require("../models");
+const crypto = require("crypto");
+
+const createCourseAsync = async (req, res) => {
+  try {
+    const teacherId = req.user.id;
+
+    // Parse metadata JSON from the 'meta' form field
+    let meta;
+    try {
+      meta = JSON.parse(req.body.meta || "{}");
+    } catch {
+      return res.status(400).json({ message: "Invalid metadata JSON in 'meta' field" });
+    }
+
+    const { course: courseMeta = {}, sections: sectionsMeta = [] } = meta;
+
+    if (!courseMeta.title_en || !courseMeta.title_en.trim()) {
+      return res.status(400).json({ message: "Course title is required!" });
+    }
+
+    const parsedPrice = courseMeta.price ? parseFloat(courseMeta.price) : 0;
+    const parsedOriginalPrice = courseMeta.original_price ? parseFloat(courseMeta.original_price) : 0;
+
+    // ── Create Course in DB (no files yet — thumbnail/video URLs come later) ─
+    const course = await courses.create({
+      title_en: courseMeta.title_en.trim(),
+      description: courseMeta.description || null,
+      what_you_learn: courseMeta.what_you_learn || null,
+      price: parsedPrice,
+      original_price: parsedOriginalPrice,
+      status: "draft",
+      teacherId,
+      meta_title: courseMeta.meta_title || null,
+      meta_keywords: courseMeta.meta_keywords || null,
+      meta_description: courseMeta.meta_description || null,
+    });
+
+    if (courseMeta.category_id) {
+      await course_categories.create({
+        courseId: course.id,
+        categoryId: parseInt(courseMeta.category_id),
+      });
+    }
+
+    // ── Create Sections & Lessons in DB ──────────────────────────────────────
+    // videoTasks maps videoIndex → lessonId for the background worker
+    const videoTasks = [];
+
+    for (let i = 0; i < sectionsMeta.length; i++) {
+      const secMeta = sectionsMeta[i];
+
+      const { sections: sectionsModel } = require("../models");
+
+      const section = await sectionsModel.create({
+        title: secMeta.title || `Section ${i + 1}`,
+        position: i + 1,
+        courseId: course.id,
+      });
+
+      for (let j = 0; j < (secMeta.lessons || []).length; j++) {
+        const lessMeta = secMeta.lessons[j];
+
+        const lesson = await lessons.create({
+          title: lessMeta.title || `Lesson ${j + 1}`,
+          is_free_preview: lessMeta.is_free_preview === true || lessMeta.is_free_preview === "true",
+          position: j + 1,
+          sectionId: section.id,
+          videoUrl: null,
+          videoPublicId: null,
+          duration_secs: lessMeta.duration_secs ? parseInt(lessMeta.duration_secs) : 0,
+        });
+
+        // If this lesson has a video, register it for the background worker
+        if (lessMeta.hasVideo && lessMeta.videoIndex !== null && lessMeta.videoIndex !== undefined) {
+          const videoKey = `video_${lessMeta.videoIndex}`;
+          const videoFile = req.files?.[videoKey]?.[0];
+          if (videoFile) {
+            videoTasks.push({
+              lessonId: lesson.id,
+              buffer: videoFile.buffer,
+              title: lesson.title,
+              duration_secs: lessMeta.duration_secs ? parseInt(lessMeta.duration_secs) : 0,
+            });
+          }
+        }
+      }
+
+      // ── Create Quiz for this section if it has one ──────────────────────────
+      if (secMeta.quiz && Array.isArray(secMeta.quiz.questions) && secMeta.quiz.questions.length > 0) {
+        const { Quiz, QuizQuestion } = require("../models");
+        const quiz = await Quiz.create({
+          title: secMeta.quiz.title || "Quiz Title",
+          sectionId: section.id,
+          courseId: course.id,
+        });
+        const questionsToInsert = secMeta.quiz.questions.map((q) => ({
+          question: q.question,
+          options: q.options,         // JSONB — pass array directly, no JSON.stringify
+          correct_answer: q.correct_answer,
+          explanation: q.explanation || "",
+          position: q.position,
+          quizId: quiz.id,
+        }));
+        await QuizQuestion.bulkCreate(questionsToInsert);
+      }
+    }
+
+    // ── Create Upload Job record ──────────────────────────────────────────────
+    const jobId = crypto.randomUUID();
+    await UploadJob.create({
+      id: jobId,
+      userId: teacherId,
+      courseId: course.id,
+      status: "pending",
+      progress: 0,
+      message: "Queued for upload...",
+    });
+
+    // ── Respond immediately — user can navigate away now ─────────────────────
+    res.status(202).json({
+      message: "Course created! Files are uploading in the background.",
+      jobId,
+      courseId: course.id,
+    });
+
+    // ── Launch background worker after response is flushed ───────────────────
+    const thumbnailBuffer = req.files?.thumbnail?.[0]?.buffer || null;
+    const io = req.io;
+
+    setImmediate(() => {
+      processUploadJob(jobId, teacherId, course.id, thumbnailBuffer, videoTasks, io)
+        .catch((err) => {
+          console.error("[createCourseAsync] Background worker crash:", err.message);
+        });
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
 module.exports = {
   createCourse,
   viewCourse,
@@ -1006,5 +1205,7 @@ module.exports = {
   viewLandingPage,
   getLessonQaPosts,
   createQaPost,
-  createQaReply
+  createQaReply,
+  createCourseAsync,
 };
+

@@ -15,17 +15,18 @@ const {
   viewLandingPage,
   getLessonQaPosts,
   createQaPost,
-  createQaReply
+  createQaReply,
+  createCourseAsync,
 } = require("../controller/Course.controller");
 
-const { authenticateToken, isAdmin, isEnrolled } = require('../middlewares/authMiddleware');
-const { uploadToThumbnail } = require("../utils/multer");
+const { authenticateToken, isAdmin, isEnrolled, isInstructor } = require('../middlewares/authMiddleware');
+const { uploadToThumbnail, uploadCourseBundle } = require("../utils/multer");
 
 // PUBLIC
 router.get('/courses', /* #swagger.tags = ['Course'] */  viewCourse)
 router.get('/courses/landing', /* #swagger.tags = ['Course'] */ viewLandingPage)
-router.get('/courses/me',  /* #swagger.tags = ['Course'] */  authenticateToken, getTeacherCourses)  
-router.get('/courses/me/:courseId',  /* #swagger.tags = ['Course'] */  authenticateToken, getTeacherCoursesById)  
+router.get('/courses/me',  /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, getTeacherCourses)  
+router.get('/courses/me/:courseId',  /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, getTeacherCoursesById)  
 router.get('/courses/:courseId',  /* #swagger.tags = ['Course'] */  viewCourseById)
 
 // STUDENT
@@ -37,10 +38,12 @@ router.post('/lessons/:lessonId/qa', /* #swagger.tags = ['Q&A'] */ authenticateT
 router.post('/qa/:postId/replies', /* #swagger.tags = ['Q&A'] */ authenticateToken, createQaReply);
 
 // TEACHER
-router.post('/courses', /* #swagger.tags = ['Course'] */  authenticateToken, uploadToThumbnail.single('thumbnail'), createCourse)
-router.put('/courses/:courseId',  /* #swagger.tags = ['Course'] */  authenticateToken, uploadToThumbnail.single('thumbnail'), updateCourse)
-router.delete('/courses/:courseId',  /* #swagger.tags = ['Course'] */  authenticateToken, deleteCourse)
-router.post('/courses/:courseId/submit',  /* #swagger.tags = ['Course'] */  authenticateToken, submitCourse)  
-router.post('/courses/:courseId/archive',  /* #swagger.tags = ['Course'] */  authenticateToken, archiveCourse)  
+// Async bundle endpoint MUST be registered before /:courseId to prevent route matching issues
+router.post('/courses/async-create', /* #swagger.tags = ['Course'] */ authenticateToken, isInstructor, uploadCourseBundle, createCourseAsync)
+router.post('/courses', /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, uploadToThumbnail.single('thumbnail'), createCourse)
+router.put('/courses/:courseId',  /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, uploadToThumbnail.single('thumbnail'), updateCourse)
+router.delete('/courses/:courseId',  /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, deleteCourse)
+router.post('/courses/:courseId/submit',  /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, submitCourse)  
+router.post('/courses/:courseId/archive',  /* #swagger.tags = ['Course'] */  authenticateToken, isInstructor, archiveCourse)  
 
 module.exports = router;

@@ -635,11 +635,15 @@ const getMe = async (req, res) => {
 const withdraw = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { password } = req.body;
+    const { password, reason, feedback } = req.body;
 
     const user = await Users.findByPk(userId);
     if (!user) {
       return res.status(404).json({ message: "User not found!" });
+    }
+
+    if (!reason) {
+      return res.status(400).json({ message: "Reason for account withdrawal is required." });
     }
 
     if (user.auth_provider === "local") {
@@ -652,60 +656,117 @@ const withdraw = async (req, res) => {
       }
     }
 
+    // 1. Determine User Role for Survey
+    let surveyRole = "student";
+    const userProfile = await db.user_profiles.findOne({ where: { userId } });
+    const userCoursesCount = await db.courses.count({ where: { teacherId: userId } });
+    if (userCoursesCount > 0 || (userProfile && userProfile.is_verified)) {
+      surveyRole = "instructor";
+    }
+
+    // 2. Save Survey Anonymously
+    await db.WithdrawalSurvey.create({
+      role: surveyRole,
+      reason,
+      feedback: feedback || null
+    });
+
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
+    const cloudinary = require("../config/cloudinary");
+
+    // 3. Process Courses & Deletion within Transaction
     await db.sequelize.transaction(async (t) => {
       const courses = await db.courses.findAll({ where: { teacherId: userId }, transaction: t });
-      const courseIds = courses.map((c) => c.id);
 
-      if (courseIds.length > 0) {
-        const sections = await db.sections.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        const sectionIds = sections.map((s) => s.id);
+      for (const course of courses) {
+        const enrollmentsCount = await db.enrollments.count({ where: { courseId: course.id }, transaction: t });
 
-        if (sectionIds.length > 0) {
-          const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
-          const lessonIds = lessons.map((l) => l.id);
+        if (enrollmentsCount > 0) {
+          // Retire course: clear teacherId so database doesn't cascade delete it, update status
+          await course.update({
+            teacherId: null,
+            status: "retired"
+          }, { transaction: t });
+        } else {
+          // Hard delete zero-enrollment courses and clean up files
+          const sections = await db.sections.findAll({ where: { courseId: course.id }, transaction: t });
+          const sectionIds = sections.map((s) => s.id);
 
-          if (lessonIds.length > 0) {
-            await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+          if (sectionIds.length > 0) {
+            const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
+            const lessonIds = lessons.map((l) => l.id);
 
-            const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
-            const qapostIds = qaposts.map((q) => q.id);
-            if (qapostIds.length > 0) {
-              await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
-              await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+            if (lessonIds.length > 0) {
+              await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+
+              const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+              const qapostIds = qaposts.map((q) => q.id);
+              if (qapostIds.length > 0) {
+                await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
+                await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+              }
+
+              // Asynchronously clean up B2/Cloudinary video files
+              for (const lesson of lessons) {
+                if (lesson.videoPublicId) {
+                  const videoUrl = lesson.videoUrl;
+                  const videoPublicId = lesson.videoPublicId;
+                  setImmediate(async () => {
+                    try {
+                      await deleteVideoAsset(videoUrl, videoPublicId);
+                    } catch (err) {
+                      console.error(`[Cleanup] B2/Cloudinary video delete failed for lesson ${lesson.id}:`, err.message);
+                    }
+                  });
+                }
+              }
+
+              await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
             }
 
-            await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
+            await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
           }
 
-          await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
+          const quizzes = await db.Quiz.findAll({ where: { courseId: course.id }, transaction: t });
+          const quizIds = quizzes.map((q) => q.id);
+          if (quizIds.length > 0) {
+            await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
+          }
+
+          await db.course_categories.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.enrollments.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.course_progress.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.payments.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.Review.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.Wishlist.destroy({ where: { courseId: course.id }, transaction: t });
+          if (db.Certificate) await db.Certificate.destroy({ where: { courseId: course.id }, transaction: t });
+          if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: course.id }, transaction: t });
+
+          // Asynchronously delete thumbnail
+          if (course.thumbnailPublicId) {
+            const thumbId = course.thumbnailPublicId;
+            setImmediate(async () => {
+              try {
+                await cloudinary.uploader.destroy(thumbId);
+              } catch (err) {
+                console.error("[Cleanup] Cloudinary thumbnail delete failed:", err.message);
+              }
+            });
+          }
+
+          await course.destroy({ transaction: t });
         }
-
-        const quizzes = await db.Quiz.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        const quizIds = quizzes.map((q) => q.id);
-        if (quizIds.length > 0) {
-          await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
-          await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
-          await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
-        }
-
-        await db.course_categories.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.enrollments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.course_progress.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.payments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.Review.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.Wishlist.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        if (db.Certificate) await db.Certificate.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-
-        await db.courses.destroy({ where: { id: { [Op.in]: courseIds } }, transaction: t });
       }
 
       await db.user_profiles.destroy({ where: { userId }, transaction: t });
       await db.OtpCode.destroy({ where: { userId }, transaction: t });
       await db.refreshTokens.destroy({ where: { userId }, transaction: t });
-      await db.enrollments.destroy({ where: { userId }, transaction: t });
+      // Keep payments and enrollments for financial audit records by nullifying userId reference
+      await db.enrollments.update({ userId: null }, { where: { userId }, transaction: t });
       await db.course_progress.destroy({ where: { userId }, transaction: t });
-      await db.payments.destroy({ where: { userId }, transaction: t });
+      await db.payments.update({ userId: null }, { where: { userId }, transaction: t });
       await db.Review.destroy({ where: { userId }, transaction: t });
       await db.FavoriteJob.destroy({ where: { userId }, transaction: t });
       await db.Wishlist.destroy({ where: { userId }, transaction: t });
@@ -733,7 +794,7 @@ const withdraw = async (req, res) => {
 
     res.json({ message: "Your account has been successfully deleted. We are sorry to see you go!" });
   } catch (error) {
-    res.status(500).json({ message: "Internal server error" });
+    res.status(500).json({ message: error.message || "Internal server error" });
   }
 };
 

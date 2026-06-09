@@ -113,13 +113,14 @@ module.exports = (sequelize, DataTypes) => {
           "published",
           "archived",
           "rejected",
+          "retired",
         ),
         allowNull: false,
         defaultValue: "draft",
       },
       teacherId: {
         type: DataTypes.INTEGER,
-        allowNull: false,
+        allowNull: true,
       },
       rejected_reason: {
         type: DataTypes.TEXT,

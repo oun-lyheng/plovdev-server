@@ -90,9 +90,30 @@ const isEnrolled = async (req, res, next) => {
   }
 };
 
+const isInstructor = async (req, res, next) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ message: "Unauthorized!" });
+    }
+    // Admins bypass instructor checks
+    if (req.user.role === 'admin') {
+      return next();
+    }
+    const { user_profiles } = require("../models");
+    const profile = await user_profiles.findOne({ where: { userId: req.user.id } });
+    if (!profile || !profile.is_verified) {
+      return res.status(403).json({ message: "Access denied! Instructor verification required." });
+    }
+    next();
+  } catch {
+    res.status(500).json({ message: "Internal server error" });
+  }
+};
+
 module.exports = {
   authenticateToken,
   authorizeRoles,
   isAdmin,
   isEnrolled,
+  isInstructor,
 };

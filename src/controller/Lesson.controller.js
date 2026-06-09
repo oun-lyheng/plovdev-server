@@ -1,7 +1,7 @@
 const { lessons, sections, courses, enrollments } = require('../models');
 
 const cloudinary = require('../config/cloudinary');
-const { uploadVideoToCloudinary } = require('../utils/uploadToCloudinary');
+const { uploadVideoToCloudinary, deleteVideoAsset } = require('../utils/uploadToCloudinary');
 
 // CREATE LESSON
 const createLesson = async (req, res) => {
@@ -30,7 +30,7 @@ const createLesson = async (req, res) => {
 
     let videoUrl = null;
     let videoPublicId = null;
-    let duration_secs = 0;
+    let duration_secs = req.body.duration_secs ? parseInt(req.body.duration_secs) : 0;
 
     if (req.file) {
       const result = await uploadVideoToCloudinary(req.file.buffer, {
@@ -43,7 +43,9 @@ const createLesson = async (req, res) => {
       });
       videoUrl = result.secure_url;
       videoPublicId = result.public_id;
-      duration_secs = Math.round(result.duration || 0);
+      if (result.duration) {
+        duration_secs = Math.round(result.duration);
+      }
     }
 
     // parse position to integer
@@ -111,11 +113,11 @@ const updateLesson = async (req, res) => {
 
     let videoUrl = lesson.videoUrl;
     let videoPublicId = lesson.videoPublicId;
-    let duration_secs = lesson.duration_secs;
+    let duration_secs = req.body.duration_secs ? parseInt(req.body.duration_secs) : lesson.duration_secs;
 
     if (req.file) {
       if (lesson.videoPublicId) {
-        await cloudinary.uploader.destroy(lesson.videoPublicId, { resource_type: 'video' });
+        await deleteVideoAsset(lesson.videoUrl, lesson.videoPublicId);
       }
       const result = await uploadVideoToCloudinary(req.file.buffer, {
         folder: 'plovdev/videos',
@@ -127,7 +129,9 @@ const updateLesson = async (req, res) => {
       });
       videoUrl = result.secure_url;
       videoPublicId = result.public_id;
-      duration_secs = Math.round(result.duration || 0);
+      if (result.duration) {
+        duration_secs = Math.round(result.duration);
+      }
     }
 
     await lesson.update({
@@ -186,7 +190,7 @@ const deleteLesson = async (req, res) => {
     }
 
     if (lesson.videoPublicId) {
-      await cloudinary.uploader.destroy(lesson.videoPublicId, { resource_type: 'video' });
+      await deleteVideoAsset(lesson.videoUrl, lesson.videoPublicId);
     }
 
     await lesson.destroy();

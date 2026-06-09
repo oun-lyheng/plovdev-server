@@ -904,30 +904,68 @@ const getTeacherPayouts = async (req, res) => {
     where: { teacherId, status: 'published' }
   });
 
-  const coursesList = [];
-  for (const course of publishedCourses) {
-    // Count total lesson files in this course via sections
-    const lessonCount = await lessons.count({
+  const courseIds = publishedCourses.map(c => c.id);
+  const lessonCounts = {};
+  const enrollmentCounts = {};
+  const courseRevenues = {};
+
+  if (courseIds.length > 0) {
+    // 1. Batch fetch lesson counts grouped by section to avoid query-in-loop
+    const sectionLessonCounts = await sections.findAll({
+      attributes: [
+        'courseId',
+        [sequelize.fn('COUNT', sequelize.col('lessons.id')), 'count']
+      ],
       include: [{
-        model: sections,
-        as: 'section',
-        where: { courseId: course.id }
-      }]
+        model: lessons,
+        as: 'lessons',
+        attributes: []
+      }],
+      where: { courseId: { [Op.in]: courseIds } },
+      group: ['sections.id'],
+      raw: true
     });
-
-    // Count enrolled students for this course
-    const studentCount = await enrollments.count({
-      where: { courseId: course.id }
-    });
-
-    // Sum approved payouts earned specifically from this course
-    const courseRevenueSum = await payments.sum('teacherPayout', {
-      where: {
-        courseId: course.id,
-        status: 'APPROVED'
+    sectionLessonCounts.forEach(row => {
+      const cId = row.courseId;
+      if (cId) {
+        lessonCounts[cId] = (lessonCounts[cId] || 0) + parseInt(row.count || 0);
       }
     });
-    const courseRevenue = courseRevenueSum ? parseFloat(courseRevenueSum) : 0.00;
+
+    // 2. Batch fetch student enrollment counts grouped by courseId
+    const rawEnrollmentCounts = await enrollments.findAll({
+      attributes: [
+        'courseId',
+        [sequelize.fn('COUNT', sequelize.col('id')), 'count']
+      ],
+      where: { courseId: { [Op.in]: courseIds } },
+      group: ['courseId'],
+      raw: true
+    });
+    rawEnrollmentCounts.forEach(row => {
+      if (row.courseId) enrollmentCounts[row.courseId] = parseInt(row.count || 0);
+    });
+
+    // 3. Batch fetch course revenue sums grouped by courseId
+    const rawRevenues = await payments.findAll({
+      attributes: [
+        'courseId',
+        [sequelize.fn('SUM', sequelize.col('teacherPayout')), 'revenue']
+      ],
+      where: { courseId: { [Op.in]: courseIds }, status: 'APPROVED' },
+      group: ['courseId'],
+      raw: true
+    });
+    rawRevenues.forEach(row => {
+      if (row.courseId) courseRevenues[row.courseId] = parseFloat(row.revenue || 0);
+    });
+  }
+
+  const coursesList = [];
+  for (const course of publishedCourses) {
+    const lessonCount = lessonCounts[course.id] || 0;
+    const studentCount = enrollmentCounts[course.id] || 0;
+    const courseRevenue = courseRevenues[course.id] || 0.00;
 
     coursesList.push({
       id: course.id,
