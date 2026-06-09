@@ -43,12 +43,128 @@ const createPayment = async (req, res) => {
             throw new AppError("You have already purchased this course", 400);
         }
 
+        // If there's a PENDING payment, check its status with ABA Payway before generating a new transaction
+        if (payment.status === 'PENDING' && payment.payment_method === 'ABA PAYWAY' && payment.transaction_id) {
+            try {
+                const req_time = getReqTime();
+                const merchant_id = process.env.ABA_PAYWAY_MERCHANT_ID;
+                const tran_id = payment.transaction_id;
+                const hash = buildCheckTransactionHash({ req_time, merchant_id, tran_id });
+
+                const paywayUrl = `${process.env.ABA_PAYWAY_BASE_URL}/api/payment-gateway/v1/payments/check-transaction-2`;
+                const checkRes = await fetch(paywayUrl, {
+                    method: "POST",
+                    headers: {
+                        "Content-Type": "application/json"
+                    },
+                    body: JSON.stringify({
+                        req_time,
+                        merchant_id,
+                        tran_id,
+                        hash
+                    })
+                });
+
+                if (checkRes.ok) {
+                    const abaData = await checkRes.json();
+                    const statusCode = abaData?.status?.code;
+                    const paymentStatusCode = abaData?.data?.payment_status_code;
+                    const paymentStatus = abaData?.data?.payment_status;
+
+                    if (statusCode === "00" && (paymentStatusCode === 0 || paymentStatusCode === "00") && paymentStatus === "APPROVED") {
+                        await sequelize.transaction(async (transaction) => {
+                            await payment.update({
+                                status: "APPROVED",
+                                paid_at: abaData?.data?.transaction_date || new Date()
+                            }, { transaction });
+
+                            // Check if enrollment already exists
+                            let enrollment = await enrollments.findOne({
+                                where: { userId: payment.userId, courseId: payment.courseId },
+                                transaction
+                            });
+
+                            let created = false;
+                            if (!enrollment) {
+                                enrollment = await enrollments.create({
+                                    userId: payment.userId,
+                                    courseId: payment.courseId,
+                                    paymentId: payment.id,
+                                    enrollmentAt: new Date(),
+                                    isCompleted: false
+                                }, { transaction });
+                                created = true;
+                            }
+
+                            // Set up course progress if enrollment was newly created
+                            if (created) {
+                                const totalLessons = await lessons.count({
+                                    include: [{
+                                        model: sections,
+                                        as: "section",
+                                        where: { courseId: payment.courseId }
+                                    }],
+                                    transaction
+                                });
+
+                                await course_progress.create({
+                                    userId: payment.userId,
+                                    courseId: payment.courseId,
+                                    total_lessons: totalLessons,
+                                    completed_lessons: 0,
+                                    percentage: 0,
+                                    is_completed: false
+                                }, { transaction });
+                            }
+
+                            // Create Admin Notification
+                            const user = await Users.findByPk(payment.userId, { transaction });
+                            const courseRecord = await courses.findByPk(payment.courseId, { transaction });
+
+                            await admin_notifications.create({
+                                title: "New Student Enrollment",
+                                message: `${user?.fullName || "A student"} has enrolled in the course "${courseRecord?.title_en || "Course"}"`,
+                                is_read: false,
+                                userId: payment.userId,
+                                courseId: payment.courseId
+                            }, { transaction });
+
+                            // Send email receipt to student
+                            if (user && user.email) {
+                                try {
+                                    await sendEmail(
+                                        user.email,
+                                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                        getStudentPurchaseReceiptEmail(user.fullName, payment, courseRecord)
+                                    );
+                                } catch (emailErr) {
+                                    console.error("Failed to send student receipt email:", emailErr.message);
+                                }
+                            }
+                        });
+
+                        return res.status(200).json({
+                            status: "success",
+                            message: "You have already purchased and enrolled in this course.",
+                            data: {
+                                payment,
+                                alreadyPaid: true
+                            }
+                        });
+                    }
+                }
+            } catch (err) {
+                console.error("Error auto-verifying pending ABA payment status:", err);
+            }
+        }
+
         // Update pending payment details
         await payment.update({
             transaction_id,
             amount: coursePrice,
             commission: calculateCommission,
-            teacherPayout: calculateTeacherPayout
+            teacherPayout: calculateTeacherPayout,
+            payment_method: "ABA PAYWAY"
         });
     } else {
         // create payment data to table
