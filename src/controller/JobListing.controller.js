@@ -1,6 +1,8 @@
 const { Op } = require('sequelize');
-const { JobListing } = require('../models');
+const { JobListing, JobApplication, Users } = require('../models');
 const AppError = require('../utils/appError');
+const cloudinary = require('../config/cloudinary');
+const { uploadRawBufferToCloudinary } = require('../utils/uploadToCloudinary');
 
 // GET /api/v1/jobs (Public route for students/guests)
 const getJobListings = async (req, res) => {
@@ -82,7 +84,370 @@ const getJobListingById = async (req, res) => {
     });
 };
 
+// POST /api/v1/jobs (Create a new job listing - Recruiter route)
+const createJobListing = async (req, res) => {
+    try {
+        const {
+            company_name,
+            title,
+            emp_type,
+            description,
+            location,
+            salary_min,
+            salary_max,
+            skills,
+            experience,
+            contact_email,
+            apply,
+            open_positions,
+            company_logo,
+            expires_at,
+            status
+        } = req.body;
+
+        // Validation
+        if (!title || !company_name) {
+            throw new AppError('Job title and company name are required', 400);
+        }
+
+        let uploadedLogoUrl = company_logo || '';
+        if (company_logo && company_logo.startsWith('data:image/')) {
+            try {
+                const uploadResult = await cloudinary.uploader.upload(company_logo, {
+                    folder: 'job_logos',
+                });
+                uploadedLogoUrl = uploadResult.secure_url;
+            } catch (uploadError) {
+                console.error('Failed to upload company logo to Cloudinary:', uploadError);
+                throw new AppError('Failed to upload company logo to storage', 500);
+            }
+        }
+
+        const jobData = {
+            company_name,
+            title,
+            emp_type: emp_type || 'Full-Time',
+            description: description || '',
+            location: location || 'Phnom Penh, Cambodia',
+            salary_min: salary_min ? parseFloat(salary_min) : null,
+            salary_max: salary_max ? parseFloat(salary_max) : null,
+            skills: Array.isArray(skills) ? skills : (skills ? [skills] : []),
+            experience: experience || 'Not specified',
+            contact_email: contact_email || '',
+            apply: apply || '',
+            source: 'Recruiter Platform',
+            status: status || 'pending review', // Enforce ENUM: pending review, published, rejected
+            open_positions: open_positions ? parseInt(open_positions) : 1,
+            company_logo: uploadedLogoUrl,
+            expires_at: expires_at ? new Date(expires_at) : null,
+            hr_name: req.user?.fullName || req.user?.userName || 'Recruiter',
+            userId: req.user?.id
+        };
+
+        const job = await JobListing.create(jobData);
+
+        res.status(201).json({
+            status: 'success',
+            message: 'Job opening created successfully, pending admin review.',
+            data: job
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
+// GET /api/v1/jobs/me (Recruiter route for fetching their own jobs)
+const getRecruiterJobs = async (req, res) => {
+    const jobs = await JobListing.findAll({
+        where: { userId: req.user.id },
+        order: [['createdAt', 'DESC']]
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Recruiter jobs retrieved successfully',
+        data: jobs
+    });
+};
+
+// DELETE /api/v1/jobs/:id (Recruiter route to delete their own job)
+const deleteRecruiterJob = async (req, res) => {
+    const { id } = req.params;
+
+    const job = await JobListing.findOne({
+        where: { id, userId: req.user.id }
+    });
+
+    if (!job) {
+        throw new AppError('Job listing not found or unauthorized', 404);
+    }
+
+    await job.destroy();
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Job listing deleted successfully'
+    });
+};
+
+// PATCH /api/v1/jobs/:id (Recruiter route to update their own job)
+const updateRecruiterJob = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const job = await JobListing.findOne({
+            where: { id, userId: req.user.id }
+        });
+
+        if (!job) {
+            throw new AppError('Job listing not found or unauthorized', 404);
+        }
+
+        const {
+            company_name,
+            title,
+            emp_type,
+            description,
+            location,
+            salary_min,
+            salary_max,
+            skills,
+            experience,
+            contact_email,
+            apply,
+            open_positions,
+            company_logo,
+            expires_at,
+            status
+        } = req.body;
+
+        // Upload logo if it's base64 data URL
+        let uploadedLogoUrl = company_logo;
+        if (company_logo && company_logo.startsWith('data:image/')) {
+            try {
+                const uploadResult = await cloudinary.uploader.upload(company_logo, {
+                    folder: 'job_logos',
+                });
+                uploadedLogoUrl = uploadResult.secure_url;
+            } catch (uploadError) {
+                console.error('Failed to upload company logo to Cloudinary:', uploadError);
+                throw new AppError('Failed to upload company logo to storage', 500);
+            }
+        }
+
+        // Prepare updated data
+        const updatedData = {
+            company_name: company_name !== undefined ? company_name : job.company_name,
+            title: title !== undefined ? title : job.title,
+            emp_type: emp_type !== undefined ? emp_type : job.emp_type,
+            description: description !== undefined ? description : job.description,
+            location: location !== undefined ? location : job.location,
+            salary_min: salary_min !== undefined ? (salary_min ? parseFloat(salary_min) : null) : job.salary_min,
+            salary_max: salary_max !== undefined ? (salary_max ? parseFloat(salary_max) : null) : job.salary_max,
+            skills: skills !== undefined ? (Array.isArray(skills) ? skills : (skills ? [skills] : [])) : job.skills,
+            experience: experience !== undefined ? experience : job.experience,
+            contact_email: contact_email !== undefined ? contact_email : job.contact_email,
+            apply: apply !== undefined ? apply : job.apply,
+            open_positions: open_positions !== undefined ? (open_positions ? parseInt(open_positions) : 1) : job.open_positions,
+            company_logo: uploadedLogoUrl !== undefined ? uploadedLogoUrl : job.company_logo,
+            expires_at: expires_at !== undefined ? (expires_at ? new Date(expires_at) : null) : job.expires_at,
+            status: status !== undefined ? status : 'pending review'
+        };
+
+        await job.update(updatedData);
+
+        res.status(200).json({
+            status: 'success',
+            message: 'Job listing updated successfully, pending admin review.',
+            data: job
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
+// POST /api/v1/jobs/:jobId/apply (Candidate route to apply)
+const applyToJob = async (req, res) => {
+    try {
+        const { jobId } = req.params;
+        const { fullName, email, phone, cv } = req.body;
+
+        if (!fullName || !email || !phone || !cv) {
+            throw new AppError('Full name, email, phone, and CV document are required', 400);
+        }
+
+        const job = await JobListing.findByPk(jobId);
+        if (!job) {
+            throw new AppError('Job listing not found', 404);
+        }
+
+        // Optional: Check if already applied
+        const alreadyApplied = await JobApplication.findOne({
+            where: { userId: req.user.id, jobId }
+        });
+        if (alreadyApplied) {
+            throw new AppError('You have already applied for this job listing', 400);
+        }
+
+        let cvUrl = '';
+        if (cv && cv.startsWith('data:application/pdf;base64,')) {
+            try {
+                // Decode base64 Data URL to binary Buffer
+                const base64Data = cv.split(';base64,').pop();
+                const buffer = Buffer.from(base64Data, 'base64');
+
+                // Generate a unique filename to ensure the raw file gets a .pdf suffix on Cloudinary
+                const uniqueFilename = `cv_${req.user.id}_${jobId}_${Date.now()}.pdf`;
+                const uploadResult = await uploadRawBufferToCloudinary(buffer, {
+                    folder: 'job_applications_cv',
+                    public_id: uniqueFilename
+                });
+                cvUrl = uploadResult.secure_url;
+            } catch (uploadError) {
+                console.error('Failed to upload CV to Cloudinary:', uploadError);
+                throw new AppError('Failed to upload CV document. Please try again.', 500);
+            }
+        } else {
+            throw new AppError('Invalid CV file. Only PDF documents are allowed.', 400);
+        }
+
+        const application = await JobApplication.create({
+            userId: req.user.id,
+            jobId: parseInt(jobId),
+            fullName,
+            email,
+            phone,
+            cvUrl,
+            status: 'Under Review'
+        });
+
+        // Increment applicants count
+        await job.increment('applicants');
+
+        res.status(201).json({
+            status: 'success',
+            message: 'Application submitted successfully!',
+            data: application
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
+// GET /api/v1/jobs/applications (Recruiter route to see candidates)
+const getRecruiterJobApplications = async (req, res) => {
+    try {
+        const applications = await JobApplication.findAll({
+            include: [
+                {
+                    model: JobListing,
+                    as: 'job',
+                    where: { userId: req.user.id },
+                    attributes: ['id', 'title', 'company_name']
+                },
+                {
+                    model: Users,
+                    as: 'applicant',
+                    attributes: ['id', 'fullName', 'email']
+                }
+            ],
+            order: [['createdAt', 'DESC']]
+        });
+
+        res.status(200).json({
+            status: 'success',
+            message: 'Candidate applications retrieved successfully',
+            data: applications
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
+// PATCH /api/v1/jobs/applications/:id/status (Recruiter route to update status)
+const updateApplicationStatus = async (req, res) => {
+    try {
+        const { id } = req.params;
+        const { status } = req.body;
+
+        const allowedStatuses = ['Under Review', 'Shortlisted', 'Interview', 'Offer Sent', 'Rejected'];
+        if (!status || !allowedStatuses.includes(status)) {
+            throw new AppError('Invalid status update value', 400);
+        }
+
+        // Find application but ensure it belongs to a job posted by the current recruiter
+        const application = await JobApplication.findOne({
+            where: { id },
+            include: [
+                {
+                    model: JobListing,
+                    as: 'job',
+                    where: { userId: req.user.id }
+                }
+            ]
+        });
+
+        if (!application) {
+            throw new AppError('Job application not found or unauthorized', 404);
+        }
+
+        await application.update({ status });
+
+        res.status(200).json({
+            status: 'success',
+            message: `Application status updated to ${status}`,
+            data: application
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
+// GET /api/v1/jobs/applied (Candidate route to fetch job IDs they have applied to)
+const getAppliedJobIds = async (req, res) => {
+    try {
+        const applications = await JobApplication.findAll({
+            where: { userId: req.user.id },
+            attributes: ['jobId']
+        });
+        const appliedJobIds = applications.map(app => app.jobId);
+
+        res.status(200).json({
+            status: 'success',
+            message: 'Applied job IDs retrieved successfully',
+            data: appliedJobIds
+        });
+    } catch (error) {
+        res.status(error.statusCode || 500).json({
+            status: 'error',
+            message: error.message || 'Internal server error'
+        });
+    }
+};
+
 module.exports = {
     getJobListings,
-    getJobListingById
+    getJobListingById,
+    createJobListing,
+    getRecruiterJobs,
+    deleteRecruiterJob,
+    updateRecruiterJob,
+    applyToJob,
+    getRecruiterJobApplications,
+    updateApplicationStatus,
+    getAppliedJobIds
 };

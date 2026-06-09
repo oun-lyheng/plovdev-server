@@ -24,7 +24,7 @@ const authenticateToken = async (req, res, next) => {
     }
 
     const user = await Users.findByPk(decoded.id, {
-      attributes: ["id", "is_active", "is_blocked", "role", "password_changed_at"],
+      attributes: ["id", "is_active", "is_blocked", "role", "fullName", "userName"],
     });
 
     if (!user) {
@@ -47,6 +47,8 @@ const authenticateToken = async (req, res, next) => {
     req.user = {
       id: decoded.id,
       role: user.role,
+      fullName: user.fullName,
+      userName: user.userName,
     };
 
     next();
