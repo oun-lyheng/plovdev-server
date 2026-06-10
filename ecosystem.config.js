@@ -17,7 +17,7 @@ module.exports = {
       // Do NOT put secrets here; this file is committed to Git.
       env_production: {
         NODE_ENV: 'production',
-        PORT: 5000,
+        PORT: 5001,
       },
 
       // Log configuration
@@ -27,7 +27,7 @@ module.exports = {
       merge_logs: true,
 
       // Graceful shutdown: wait for in-flight requests to finish (ms)
-      kill_timeout: 5000,
+      kill_timeout: 5001,
       listen_timeout: 10000,
     },
   ],
