@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments, QaPost, QaReply } = require("../models");
+const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments, QaPost, QaReply, Quiz, QuizQuestion } = require("../models");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
@@ -667,17 +667,45 @@ const getTeacherCoursesById = async (req, res) => {
 
     const teacherCourses = await courses.findOne({
       where: { teacherId , id : courseId },
-      include: [{
-        model: Users,
-        as: 'teacher',
-        attributes: ['id', 'fullName', 'userName']
-      },
-      {
-        model : categories , 
-        as : "category" , attributes : ["id" , "name" , "iconUrl"],
-        through : {attributes : []}
-      }
-    ]
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName']
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name', 'iconUrl'],
+          through: { attributes: [] }
+        },
+        {
+          model: sections,
+          as: 'sections',
+          attributes: ['id', 'title', 'position'],
+          separate: true,
+          order: [['position', 'ASC']],
+          include: [
+            {
+              model: lessons,
+              as: 'lessons',
+              attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position', 'videoUrl', 'videoPublicId'],
+              separate: true,
+              order: [['position', 'ASC']]
+            },
+            {
+              model: Quiz,
+              as: 'quiz',
+              include: [
+                {
+                  model: QuizQuestion,
+                  as: 'questions'
+                }
+              ]
+            }
+          ]
+        }
+      ]
     })
 
     res.json({

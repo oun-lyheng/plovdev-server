@@ -1043,7 +1043,7 @@ const updatePayoutDetails = async (req, res) => {
     accountNumber,
     khqr_url: khqrUrl,
     khqr_publicId: khqrPublicId,
-    is_verified: false
+    is_verified: true
   });
 
   // Return success response to the client
