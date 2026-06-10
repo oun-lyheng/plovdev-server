@@ -48,21 +48,32 @@ const getDashboardStats = async (req, res) => {
     const totalUsers = await Users.count();
     const totalCourses = await courses.count();
     
-    // Total Students = Users with role 'user' who have NOT created any courses
+    // Total Students = Users with role 'user' who are not verified, not course creators, and not pending instructors
     const totalStudents = await Users.count({
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             }
         }
     });
 
-    // Total Instructors = Users who have created courses (teacherId in courses table)
+    // Total Instructors = Users who are verified in profiles OR have created courses
     const totalInstructors = await Users.count({
         where: {
+            role: 'user',
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                )`)
             }
         }
     });
@@ -131,7 +142,11 @@ const getDashboardStats = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                )`)
             }
         },
         attributes: [
@@ -160,7 +175,13 @@ const getDashboardStats = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             }
         },
         attributes: [
@@ -265,8 +286,13 @@ const getAdminUsers = async (req, res) => {
     const totalUsers = await Users.count();
     const totalInstructors = await Users.count({
         where: {
+            role: 'user',
             id: {
-                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
+                [Op.in]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                )`)
             }
         }
     });
@@ -274,7 +300,13 @@ const getAdminUsers = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             }
         }
     });
@@ -310,17 +342,28 @@ const getAdminUsers = async (req, res) => {
         if (role === 'admin') {
             whereClause.role = 'admin';
         } else if (role === 'instructor') {
+            whereClause.role = 'user';
             whereClause.id = {
-                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
+                [Op.and]: [
+                    { [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true UNION SELECT "teacherId" FROM "courses")') },
+                    { [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)') }
+                ]
             };
         } else if (role === 'pending_instructor') {
+            whereClause.role = 'user';
             whereClause.id = {
                 [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)')
             };
         } else if (role === 'student') {
             whereClause.role = 'user';
             whereClause.id = {
-                [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true)')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             };
         }
     }
@@ -846,16 +889,25 @@ const getPendingPayouts = async (req, res) => {
 
 // Get All Payments for Admin
 const getAdminPayments = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search } = req.query;
     const offset = (page - 1) * limit;
 
     const whereClause = status ? { status } : {};
+
+    if (search) {
+        whereClause[Op.or] = [
+            { '$user.fullName$': { [Op.iLike]: `%${search}%` } },
+            { '$user.email$': { [Op.iLike]: `%${search}%` } },
+            { '$course.title_en$': { [Op.iLike]: `%${search}%` } }
+        ];
+    }
 
     const { count, rows: allPayments } = await payments.findAndCountAll({
         where: whereClause,
         limit: parseInt(limit),
         offset: parseInt(offset),
         order: [['createdAt', 'DESC']],
+        subQuery: search ? false : undefined,
         include: [
             {
                 model: Users,
@@ -914,7 +966,7 @@ const refundPayment = async (req, res) => {
 
 // Get All Teacher Payout Requests with Stats & Pagination (Dashboard View)
 const getAdminPayouts = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search } = req.query;
     const offset = (page - 1) * limit;
 
     // Get stats for top cards matching Image 6
@@ -928,11 +980,19 @@ const getAdminPayouts = async (req, res) => {
 
     const whereClause = status ? { status } : {};
 
+    if (search) {
+        whereClause[Op.or] = [
+            { '$teacher.fullName$': { [Op.iLike]: `%${search}%` } },
+            { '$teacher.email$': { [Op.iLike]: `%${search}%` } }
+        ];
+    }
+
     const { count, rows: payouts } = await TeacherPayout.findAndCountAll({
         where: whereClause,
         limit: parseInt(limit),
         offset: parseInt(offset),
         order: [['createdAt', 'DESC']],
+        subQuery: search ? false : undefined,
         include: [
             {
                 model: Users,
@@ -1014,7 +1074,7 @@ const getAdminPayouts = async (req, res) => {
 
 // Get All Jobs for Admin Dashboard (with Stats & Pagination)
 const getAdminJobs = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search } = req.query;
     const offset = (page - 1) * limit;
 
     // Get stats for top cards matching Image 1/3
@@ -1026,6 +1086,13 @@ const getAdminJobs = async (req, res) => {
     });
 
     const whereClause = status ? { status } : {};
+
+    if (search) {
+        whereClause[Op.or] = [
+            { title: { [Op.iLike]: `%${search}%` } },
+            { company_name: { [Op.iLike]: `%${search}%` } }
+        ];
+    }
 
     const { count, rows: jobs } = await JobListing.findAndCountAll({
         where: whereClause,

@@ -99,13 +99,35 @@ const startPayoutCron = () => {
                         });
 
                         // Create Admin Notification
-                        await admin_notifications.create({
+                        const adminNotification = await admin_notifications.create({
                             title: "Monthly Payout Request",
                             message: `Payout request of $${netPayout.toFixed(2)} generated automatically for instructor ${teacher.fullName}.`,
                             is_read: false,
                             userId: teacher.id,
                             courseId: courseIds[0]
                         });
+
+                        try {
+                            const populatedNotification = await admin_notifications.findOne({
+                                where: { id: adminNotification.id },
+                                include: [
+                                    {
+                                        model: Users,
+                                        as: "user",
+                                        attributes: { exclude: ["password"] }
+                                    },
+                                    {
+                                        model: courses,
+                                        as: "course",
+                                        attributes: ["id", "title_en", "price"]
+                                    }
+                                ]
+                            });
+                            const { sendAdminNotification } = require('./socket');
+                            sendAdminNotification(populatedNotification);
+                        } catch (err) {
+                            console.error("Failed to emit payout notification socket event:", err.message);
+                        }
 
                         // Send email to all admins
                         const admins = await Users.findAll({ where: { role: 'admin' } });

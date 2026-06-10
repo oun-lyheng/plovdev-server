@@ -81,8 +81,15 @@ const isUserOnline = (userId) => {
   return onlineUsers.has(userId);
 };
 
+const sendAdminNotification = (notification) => {
+  if (ioInstance) {
+    ioInstance.to("admins").emit("new_admin_notification", notification);
+  }
+};
+
 module.exports = {
   initSocket,
   getOnlineUsers,
-  isUserOnline
+  isUserOnline,
+  sendAdminNotification
 };

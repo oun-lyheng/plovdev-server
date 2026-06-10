@@ -564,6 +564,7 @@ const  checkoutTransactions = async (req, res) => {
     if (statusCode === "00") {
         if ((paymentStatusCode === 0 || paymentStatusCode === "00") && paymentStatus === "APPROVED") {
             if (payment.status !== "APPROVED") {
+                let notificationId = null;
                 await sequelize.transaction(async (transaction) => {
                     await payment.update({
                         status: "APPROVED",
@@ -615,13 +616,14 @@ const  checkoutTransactions = async (req, res) => {
                     const user = await Users.findByPk(payment.userId, { transaction });
                     const course = await courses.findByPk(payment.courseId, { transaction });
 
-                    await admin_notifications.create({
+                    const notification = await admin_notifications.create({
                         title: "New Student Enrollment",
                         message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
                         is_read: false,
                         userId: payment.userId,
                         courseId: payment.courseId
                     }, { transaction });
+                    notificationId = notification.id;
 
                     // Send email receipt to student
                     if (user && user.email) {
@@ -636,6 +638,32 @@ const  checkoutTransactions = async (req, res) => {
                         }
                     }
                 });
+
+                if (notificationId) {
+                    setImmediate(async () => {
+                        try {
+                            const populatedNotification = await admin_notifications.findOne({
+                                where: { id: notificationId },
+                                include: [
+                                    {
+                                        model: Users,
+                                        as: "user",
+                                        attributes: { exclude: ["password"] }
+                                    },
+                                    {
+                                        model: courses,
+                                        as: "course",
+                                        attributes: ["id", "title_en", "price"]
+                                    }
+                                ]
+                            });
+                            const { sendAdminNotification } = require("../utils/socket");
+                            sendAdminNotification(populatedNotification);
+                        } catch (err) {
+                            console.error("Failed to emit payment notification socket event:", err.message);
+                        }
+                    });
+                }
             }
         }
         else if (paymentStatus === "DECLINED" || paymentStatus === "CANCELLED" || paymentStatusCode === 3 || paymentStatusCode === 7) {
@@ -718,6 +746,7 @@ const handlePaymentWebhook = async (req, res) => {
     if (statusCode === "00") {
         if ((paymentStatusCode === 0 || paymentStatusCode === "00") && paymentStatus === "APPROVED") {
             if (payment.status !== "APPROVED") {
+                let notificationId = null;
                 await sequelize.transaction(async (transaction) => {
                     await payment.update({
                         status: "APPROVED",
@@ -765,13 +794,14 @@ const handlePaymentWebhook = async (req, res) => {
                     const user = await Users.findByPk(payment.userId, { transaction });
                     const course = await courses.findByPk(payment.courseId, { transaction });
 
-                    await admin_notifications.create({
+                    const notification = await admin_notifications.create({
                         title: "New Student Enrollment",
                         message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
                         is_read: false,
                         userId: payment.userId,
                         courseId: payment.courseId
                     }, { transaction });
+                    notificationId = notification.id;
 
                     // Send email receipt to student
                     if (user && user.email) {
@@ -786,6 +816,32 @@ const handlePaymentWebhook = async (req, res) => {
                         }
                     }
                 });
+
+                if (notificationId) {
+                    setImmediate(async () => {
+                        try {
+                            const populatedNotification = await admin_notifications.findOne({
+                                where: { id: notificationId },
+                                include: [
+                                    {
+                                        model: Users,
+                                        as: "user",
+                                        attributes: { exclude: ["password"] }
+                                    },
+                                    {
+                                        model: courses,
+                                        as: "course",
+                                        attributes: ["id", "title_en", "price"]
+                                    }
+                                ]
+                            });
+                            const { sendAdminNotification } = require("../utils/socket");
+                            sendAdminNotification(populatedNotification);
+                        } catch (err) {
+                            console.error("Failed to emit payment notification socket event:", err.message);
+                        }
+                    });
+                }
             }
         }
         else if (paymentStatus === "DECLINED" || paymentStatus === "CANCELLED" || paymentStatusCode === 3 || paymentStatusCode === 7) {
