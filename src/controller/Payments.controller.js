@@ -272,17 +272,35 @@ const  checkoutTransactions = async (req, res) => {
         throw new AppError("Access denied! You do not own this payment record", 403);
     }
 
-    if (payment.payment_method === 'STRIPE' || tranId.startsWith("pi_")) {
+    if (payment.payment_method === 'STRIPE' || tranId.startsWith("pi_") || tranId.startsWith("cs_")) {
         const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
         try {
-            const paymentIntent = await stripe.paymentIntents.retrieve(tranId);
-            
-            if (paymentIntent.status === "succeeded") {
+            let isSucceeded = false;
+            let paidAt = new Date();
+            let paymentIntentId = tranId;
+
+            if (tranId.startsWith("cs_")) {
+                const session = await stripe.checkout.sessions.retrieve(tranId);
+                if (session.payment_status === "paid") {
+                    isSucceeded = true;
+                    paidAt = new Date();
+                    paymentIntentId = session.payment_intent;
+                }
+            } else {
+                const paymentIntent = await stripe.paymentIntents.retrieve(tranId);
+                if (paymentIntent.status === "succeeded") {
+                    isSucceeded = true;
+                    paidAt = new Date(paymentIntent.created * 1000);
+                }
+            }
+
+            if (isSucceeded) {
                 if (payment.status !== "APPROVED") {
                     await sequelize.transaction(async (transaction) => {
                         await payment.update({
                             status: "APPROVED",
-                            paid_at: new Date(paymentIntent.created * 1000) || new Date()
+                            paid_at: paidAt,
+                            transaction_id: paymentIntentId
                         }, { transaction });
 
                         if (payment.courseId) {
@@ -657,6 +675,11 @@ const createPaymentIntent = async (req, res) => {
         const { amount, courseId } = req.body;
         const userId = req.user.id;
 
+        const user = await Users.findByPk(userId);
+        if (!user) {
+            return res.status(404).json({ message: "User not found" });
+        }
+
         let stripeAmount = amount;
         let selectedCourse = null;
 
@@ -690,7 +713,7 @@ const createPaymentIntent = async (req, res) => {
         const paymentIntent = await stripe.paymentIntents.create({
             amount: Math.round(stripeAmount * 100),
             currency: "usd",
-            automatic_payment_methods: { enabled: true },
+            payment_method_types: ["card"],
             metadata: {
                 userId: userId.toString(),
                 courseId: courseId ? courseId.toString() : ""
