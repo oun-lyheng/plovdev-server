@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments, QaPost, QaReply } = require("../models");
+const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments, QaPost, QaReply, Quiz, QuizQuestion } = require("../models");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
@@ -643,14 +643,41 @@ const getTeacherCourses = async (req, res) => {
         model : categories , 
         as : "category" , attributes : ["id" , "name" , "iconUrl"],
         through : {attributes : []}
+      },
+      {
+        model: sections,
+        as: 'sections',
+        attributes: ['id'],
+        include: [{
+          model: lessons,
+          as: 'lessons',
+          attributes: ['id', 'duration_secs']
+        }]
       }
     ]
     })
 
+    const coursesWithDuration = teacherCourses.map(course => {
+      let totalSecs = 0;
+      if (course.sections) {
+        course.sections.forEach(sec => {
+          if (sec.lessons) {
+            sec.lessons.forEach(less => {
+              totalSecs += (less.duration_secs || 0);
+            });
+          }
+        });
+      }
+      
+      const courseJson = course.toJSON();
+      courseJson.total_duration_secs = totalSecs;
+      return courseJson;
+    });
+
     res.json({
       message: 'Teacher courses retrieved successfully!',
-      total: teacherCourses.length,
-      courses: teacherCourses
+      total: coursesWithDuration.length,
+      courses: coursesWithDuration
     })
   
   } catch (error) {
@@ -667,17 +694,45 @@ const getTeacherCoursesById = async (req, res) => {
 
     const teacherCourses = await courses.findOne({
       where: { teacherId , id : courseId },
-      include: [{
-        model: Users,
-        as: 'teacher',
-        attributes: ['id', 'fullName', 'userName']
-      },
-      {
-        model : categories , 
-        as : "category" , attributes : ["id" , "name" , "iconUrl"],
-        through : {attributes : []}
-      }
-    ]
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName']
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name', 'iconUrl'],
+          through: { attributes: [] }
+        },
+        {
+          model: sections,
+          as: 'sections',
+          attributes: ['id', 'title', 'position'],
+          separate: true,
+          order: [['position', 'ASC']],
+          include: [
+            {
+              model: lessons,
+              as: 'lessons',
+              attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position', 'videoUrl', 'videoPublicId'],
+              separate: true,
+              order: [['position', 'ASC']]
+            },
+            {
+              model: Quiz,
+              as: 'quiz',
+              include: [
+                {
+                  model: QuizQuestion,
+                  as: 'questions'
+                }
+              ]
+            }
+          ]
+        }
+      ]
     })
 
     res.json({
