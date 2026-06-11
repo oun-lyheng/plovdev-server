@@ -643,14 +643,41 @@ const getTeacherCourses = async (req, res) => {
         model : categories , 
         as : "category" , attributes : ["id" , "name" , "iconUrl"],
         through : {attributes : []}
+      },
+      {
+        model: sections,
+        as: 'sections',
+        attributes: ['id'],
+        include: [{
+          model: lessons,
+          as: 'lessons',
+          attributes: ['id', 'duration_secs']
+        }]
       }
     ]
     })
 
+    const coursesWithDuration = teacherCourses.map(course => {
+      let totalSecs = 0;
+      if (course.sections) {
+        course.sections.forEach(sec => {
+          if (sec.lessons) {
+            sec.lessons.forEach(less => {
+              totalSecs += (less.duration_secs || 0);
+            });
+          }
+        });
+      }
+      
+      const courseJson = course.toJSON();
+      courseJson.total_duration_secs = totalSecs;
+      return courseJson;
+    });
+
     res.json({
       message: 'Teacher courses retrieved successfully!',
-      total: teacherCourses.length,
-      courses: teacherCourses
+      total: coursesWithDuration.length,
+      courses: coursesWithDuration
     })
   
   } catch (error) {
