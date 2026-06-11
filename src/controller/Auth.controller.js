@@ -642,7 +642,8 @@ const withdraw = async (req, res) => {
       return res.status(404).json({ message: "User not found!" });
     }
 
-    if (!reason) {
+    const finalReason = reason || (user.role === "admin" ? "Admin Account Deletion" : "");
+    if (!finalReason) {
       return res.status(400).json({ message: "Reason for account withdrawal is required." });
     }
 
@@ -662,12 +663,14 @@ const withdraw = async (req, res) => {
     const userCoursesCount = await db.courses.count({ where: { teacherId: userId } });
     if (userCoursesCount > 0 || (userProfile && userProfile.is_verified)) {
       surveyRole = "instructor";
+    } else if (user.role === "admin") {
+      surveyRole = "admin";
     }
 
     // 2. Save Survey Anonymously
     await db.WithdrawalSurvey.create({
       role: surveyRole,
-      reason,
+      reason: finalReason,
       feedback: feedback || null
     });
 
