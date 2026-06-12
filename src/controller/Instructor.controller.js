@@ -23,7 +23,7 @@ const getTeacherDashboard = async (req, res) => {
 
   // 1. Retrieve all courses owned/created by this teacher
   const teacherCourses = await courses.findAll({
-    where: { teacherId }  
+    where: { teacherId }
   });
 
   // Extract the IDs of the teacher's courses to use in subsequent database aggregations
@@ -140,6 +140,7 @@ const getTeacherDashboard = async (req, res) => {
       title_en: course.title_en,
       thumbnailUrl: course.thumbnailUrl,
       status: course.status,
+      rejected_reason: course.rejected_reason,
       studentCount,
       revenue: courseRevenue,
       avgRating: parseFloat(course.avgRating || 0),
@@ -148,7 +149,7 @@ const getTeacherDashboard = async (req, res) => {
   }
 
   // --- CHART DATA GENERATION ---
-  
+
   // 1. Double Bar Chart: Monthly Revenue vs. Enrollments (Last 6 Months)
   const chartData = [];
   const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
@@ -238,7 +239,7 @@ const getTeacherDashboard = async (req, res) => {
 
   const purchasedList = [];
   const purchasedCourseIds = studentEnrollments.map(e => e.courseId).filter(Boolean);
-  
+
   const progressMap = {};
   const sectionsMap = {};
   const completedLessonIds = new Set();
@@ -852,18 +853,18 @@ const getTeacherPayouts = async (req, res) => {
 
   // 1. Calculate Lifetime Earnings (sum of net payouts for APPROVED/Paid payouts)
   const lifetimeSum = await TeacherPayout.sum('netPayout', {
-    where: { 
-      teacherId, 
-      status: { [Op.in]: ['APPROVED', 'Paid'] } 
+    where: {
+      teacherId,
+      status: { [Op.in]: ['APPROVED', 'Paid'] }
     }
   });
   const lifetimeEarnings = lifetimeSum ? parseFloat(lifetimeSum) : 0.00;
 
   // 2. Calculate Next Expected Payout (sum of net payouts for PENDING/Processing payouts)
   const nextSum = await TeacherPayout.sum('netPayout', {
-    where: { 
-      teacherId, 
-      status: { [Op.in]: ['PENDING', 'Processing'] } 
+    where: {
+      teacherId,
+      status: { [Op.in]: ['PENDING', 'Processing'] }
     }
   });
   const nextExpectedPayout = nextSum ? parseFloat(nextSum) : 0.00;

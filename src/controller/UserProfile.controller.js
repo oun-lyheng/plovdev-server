@@ -241,9 +241,35 @@ const getUserProfileById = async (req, res) => {
   }
 };
 
+const deactivateInstructor = async (req, res) => {
+  try {
+    const userId = req.user.id;
+    if (!userId) {
+      return res.status(400).json({ message: "User ID not found!" });
+    }
+
+    const profile = await user_profiles.findOne({ where: { userId } });
+    if (profile) {
+      await profile.update({
+        is_verified: false,
+        accountNumber: null,
+        accountName: null,
+        payoutAccount: null,
+        khqr_url: null,
+        khqr_publicId: null,
+      });
+    }
+
+    res.json({ message: "Instructor status deactivated successfully." });
+  } catch (error) {
+    res.status(500).json({ message: error.message || "Internal server error" });
+  }
+};
+
 module.exports = {
   createProfile: createUserProfile,
   updateUserProfile,
   getUserProfile,
-  getUserProfileById
+  getUserProfileById,
+  deactivateInstructor
 };

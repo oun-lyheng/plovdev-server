@@ -102,11 +102,26 @@ const updateCourse = async (req, res) => {
 
     // FIND COURSE
     const course = await courses.findOne({
-      where: { id: courseId, teacherId },
+      where: req.user.role === 'admin'
+        ? { id: courseId }
+        : { id: courseId, teacherId }
     });
 
     if (!course) {
       return res.status(404).json({ message: "Course not found!" });
+    }
+
+    // Block update of published courses for non-admin owners
+    if (req.user.role !== 'admin' && course.status === 'published') {
+      return res.status(403).json({ message: "Published courses cannot be updated by the instructor!" });
+    }
+
+    // Block update of plain rejected courses (but allow if it is a Change Request)
+    if (req.user.role !== 'admin' && course.status === 'rejected') {
+      const isChangeRequest = typeof course.rejected_reason === 'string' && course.rejected_reason.startsWith('Change Request:');
+      if (!isChangeRequest) {
+        return res.status(403).json({ message: "Rejected courses cannot be updated by the instructor!" });
+      }
     }
 
     const { title_en, description, price, what_you_learn, original_price ,category_id, meta_title, meta_keywords, meta_description} =
@@ -494,6 +509,11 @@ const deleteCourse = async (req, res) => {
 
     if (!course) {
       return res.status(404).json({ message: 'Course not found!' })
+    }
+
+    // Block deletion of published courses for non-admin owners
+    if (req.user.role !== 'admin' && course.status === 'published') {
+      return res.status(403).json({ message: "Published courses cannot be deleted by the instructor!" });
     }
 
     // CHECK ACTIVE ENROLLMENTS
