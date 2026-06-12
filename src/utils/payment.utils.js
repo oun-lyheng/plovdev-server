@@ -28,21 +28,30 @@ function signPayWay(raw) {
 // It's basically building the raw string that gets passed to signPayWay:
 function buildPurchaseHash(payload) {
   const raw =
-    payload.req_time +
-    payload.merchant_id +
-    payload.tran_id +
-    payload.amount +
-    payload.items +
-    payload.firstname +
-    payload.lastname +
-    payload.email +
-    payload.phone +
-    payload.type +
-    payload.payment_option +
-    payload.return_url +
-    payload.cancel_url +
-    payload.continue_success_url +
-    payload.currency;
+    (payload.req_time || "") +
+    (payload.merchant_id || "") +
+    (payload.tran_id || "") +
+    (payload.amount || "") +
+    (payload.items || "") +
+    (payload.shipping || "") +
+    (payload.firstname || "") +
+    (payload.lastname || "") +
+    (payload.email || "") +
+    (payload.phone || "") +
+    (payload.type || "") +
+    (payload.payment_option || "") +
+    (payload.return_url || "") +
+    (payload.cancel_url || "") +
+    (payload.continue_success_url || "") +
+    (payload.return_deeplink || "") +
+    (payload.currency || "") +
+    (payload.custom_fields || "") +
+    (payload.return_params || "") +
+    (payload.payout || "") +
+    (payload.lifetime || "") +
+    (payload.additional_params || "") +
+    (payload.google_pay_token || "") +
+    (payload.skip_success_page || "");
 
   return signPayWay(raw);
 }
