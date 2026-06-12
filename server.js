@@ -70,10 +70,11 @@ app.use(cookieParser());
 const port = process.env.PORT || 3000;
 
 app.use(cors({
-  origin: [process.env.FRONTEND_URL , process.env.NGROK_URL] ,
+  origin: [process.env.FRONTEND_URL] ,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-  exposedHeaders: ['Authorization']
+  exposedHeaders: ['Authorization'],
+  maxAge: 86400
 }));
 
 app.set("trust proxy" , 1)
