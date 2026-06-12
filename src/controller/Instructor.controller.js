@@ -140,6 +140,7 @@ const getTeacherDashboard = async (req, res) => {
       title_en: course.title_en,
       thumbnailUrl: course.thumbnailUrl,
       status: course.status,
+      rejected_reason: course.rejected_reason,
       studentCount,
       revenue: courseRevenue,
       avgRating: parseFloat(course.avgRating || 0),
