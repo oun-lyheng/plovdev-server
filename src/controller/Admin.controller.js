@@ -322,16 +322,18 @@ const getAdminUsers = async (req, res) => {
         ];
     }
 
+    const idConditions = [];
+
     if (status) {
         if (status === 'active') {
             const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
-            whereClause.id = { [Op.in]: onlineUserIds.length > 0 ? onlineUserIds : [''] };
+            idConditions.push({ [Op.in]: onlineUserIds.length > 0 ? onlineUserIds : [''] });
         } else if (status === 'inactive') {
             const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
             if (onlineUserIds.length > 0) {
-                whereClause.id = { [Op.notIn]: onlineUserIds };
+                idConditions.push({ [Op.notIn]: onlineUserIds });
             }
         } else if (status === 'blocked') {
             whereClause.is_blocked = true;
@@ -343,20 +345,18 @@ const getAdminUsers = async (req, res) => {
             whereClause.role = 'admin';
         } else if (role === 'instructor') {
             whereClause.role = 'user';
-            whereClause.id = {
-                [Op.and]: [
-                    { [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true UNION SELECT "teacherId" FROM "courses")') },
-                    { [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)') }
-                ]
-            };
+            idConditions.push(
+                { [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true UNION SELECT "teacherId" FROM "courses")') },
+                { [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)') }
+            );
         } else if (role === 'pending_instructor') {
             whereClause.role = 'user';
-            whereClause.id = {
+            idConditions.push({
                 [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)')
-            };
+            });
         } else if (role === 'student') {
             whereClause.role = 'user';
-            whereClause.id = {
+            idConditions.push({
                 [Op.notIn]: sequelize.literal(`(
                     SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
                     UNION
@@ -364,8 +364,14 @@ const getAdminUsers = async (req, res) => {
                     UNION
                     SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
                 )`)
-            };
+            });
         }
+    }
+
+    if (idConditions.length > 0) {
+        whereClause.id = {
+            [Op.and]: idConditions
+        };
     }
 
     const { count, rows: allUsers } = await Users.findAndCountAll({
@@ -532,6 +538,10 @@ const getAdminCourses = async (req, res) => {
 
     if (status) {
         whereClause.status = status;
+    } else {
+        whereClause.status = {
+            [Op.ne]: 'draft'
+        };
     }
 
     if (categoryId) {
@@ -568,13 +578,27 @@ const getAdminCourses = async (req, res) => {
         ];
     }
 
-    // 2. Get stats for dashboard top cards
-    const totalCourses = await courses.count();
+    // 2. Get stats for dashboard top cards (excluding drafts)
+    const totalCourses = await courses.count({ where: { status: { [Op.ne]: 'draft' } } });
     const publishedCourses = await courses.count({ where: { status: 'published' } });
     const pendingCourses = await courses.count({ where: { status: 'pending review' } });
     const archivedCourses = await courses.count({ where: { status: 'archived' } });
     const draftCourses = await courses.count({ where: { status: 'draft' } });
-    const rejectedCourses = await courses.count({ where: { status: 'rejected' } });
+    const changeRequestCourses = await courses.count({
+      where: {
+        status: 'rejected',
+        rejected_reason: { [Op.iLike]: 'Change Request:%' }
+      }
+    });
+    const rejectedCourses = await courses.count({
+      where: {
+        status: 'rejected',
+        [Op.or]: [
+          { rejected_reason: { [Op.is]: null } },
+          { rejected_reason: { [Op.notILike]: 'Change Request:%' } }
+        ]
+      }
+    });
     const retiredCourses = await courses.count({ where: { status: 'retired' } });
 
     // 3. Query all courses with pagination and associations
@@ -616,6 +640,7 @@ const getAdminCourses = async (req, res) => {
                 pendingCourses,
                 archivedCourses,
                 draftCourses,
+                changeRequestCourses,
                 rejectedCourses,
                 retiredCourses
             },

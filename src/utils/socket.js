@@ -23,7 +23,7 @@ const initSocket = (server) => {
 
     try {
       const decoded = jwt.verify(token, process.env.JWT_SECRET);
-      socket.userId = decoded.id;
+      socket.userId = Number(decoded.id); // Ensure userId is always a Number
       socket.userRole = decoded.role;
       console.log(`Socket handshake successful for user ${decoded.id} (${decoded.role})`);
       next();
@@ -34,7 +34,7 @@ const initSocket = (server) => {
   });
 
   ioInstance.on("connection", (socket) => {
-    const userId = socket.userId;
+    const userId = Number(socket.userId); // Coerce to Number
     console.log(`Socket connected for user ${userId} (role: ${socket.userRole}, socketId: ${socket.id})`);
 
     // Track user socket
@@ -50,7 +50,7 @@ const initSocket = (server) => {
     if (socket.userRole === "admin") {
       console.log(`Admin user ${userId} joined room "admins"`);
       socket.join("admins");
-      const currentList = Array.from(onlineUsers.keys());
+      const currentList = Array.from(onlineUsers.keys()).map(Number);
       console.log(`Sending online users list to admin:`, currentList);
       socket.emit("online_users_list", currentList);
     }
@@ -74,11 +74,11 @@ const initSocket = (server) => {
 };
 
 const getOnlineUsers = () => {
-  return Array.from(onlineUsers.keys());
+  return Array.from(onlineUsers.keys()).map(Number);
 };
 
 const isUserOnline = (userId) => {
-  return onlineUsers.has(userId);
+  return onlineUsers.has(Number(userId));
 };
 
 const sendAdminNotification = (notification) => {
