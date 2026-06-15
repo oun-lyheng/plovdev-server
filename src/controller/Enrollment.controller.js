@@ -199,6 +199,12 @@ const enrollInCourse = async (req, res) => {
                 percentage: 0,
                 is_completed: false
             }, { transaction });
+
+            await courses.increment('totalStudents', {
+                by: 1,
+                where: { id: courseId },
+                transaction
+            });
         });
 
         res.status(201).json({

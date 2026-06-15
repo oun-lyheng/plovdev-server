@@ -467,7 +467,20 @@ const viewCourseById = async (req, res) => {
       return res.status(403).json({ message: "This course has been retired and is only accessible to enrolled students." });
     }
 
+    // Dynamically query actual student count and sync database column
+    const enrolledStudentsCount = await enrollments.count({
+      where: { courseId }
+    });
+
+    if (course.totalStudents !== enrolledStudentsCount) {
+      await courses.update(
+        { totalStudents: enrolledStudentsCount },
+        { where: { id: courseId } }
+      );
+    }
+
     const courseJson = course.toJSON();
+    courseJson.totalStudents = enrolledStudentsCount;
 
     // Hide video URLs for non-free-preview lessons if the user is not enrolled
     if (courseJson.sections) {
