@@ -26,7 +26,7 @@ function emitProgress(io, userId, payload) {
  * @param {Array}   videoTasks - [{ lessonId, buffer, title }] in upload order
  * @param {object}  io        - Socket.IO server instance (req.io)
  */
-async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoTasks, io) {
+async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoTasks, io, submitForReview = true) {
   const totalSteps = (thumbnailBuffer ? 1 : 0) + videoTasks.length;
   let completedSteps = 0;
   let uploadedThumbnailPublicId = null;
@@ -149,59 +149,65 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
       }
     }
 
-    // ── STEP 3: All done — auto-submit for admin review ─────────────────────
-    try {
-      await courses.update(
-        { status: "pending review" },
-        { where: { id: courseId } }
-      );
-    } catch (submitErr) {
-      console.error("[BackgroundUpload] Auto-submit status update failed:", submitErr.message);
-      // Don't fail the whole job — files uploaded fine, just flag the issue
-    }
-
-    // Set job to done first so that the user UI finishes immediately!
-    await updateJob("done", 100, "All files uploaded! Course submitted for admin review.");
-    console.log(`[BackgroundUpload] Job ${jobId} completed for course ${courseId}.`);
-
-    // Send admin notification emails in the background
-    try {
-      const fs = require("fs");
-      const path = require("path");
-      const settingsPath = path.join(__dirname, "../config/adminSettings.json");
-      let emailNewCourse = true;
+    // ── STEP 3: All done — handle status & admin emails ─────────────────────
+    if (submitForReview) {
       try {
-        if (fs.existsSync(settingsPath)) {
-          const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
-          emailNewCourse = settings.emailNewCourse !== false;
-        }
-      } catch (e) { /* default true */ }
+        await courses.update(
+          { status: "pending review" },
+          { where: { id: courseId } }
+        );
+      } catch (submitErr) {
+        console.error("[BackgroundUpload] Auto-submit status update failed:", submitErr.message);
+        // Don't fail the whole job — files uploaded fine, just flag the issue
+      }
 
-      if (emailNewCourse) {
-        const { Users } = require("../models");
-        const sendEmail = require("./sendEmail");
-        const { getAdminCourseSubmissionNotificationEmail } = require("./emailTemplates");
+      // Set job to done first so that the user UI finishes immediately!
+      await updateJob("done", 100, "All files uploaded! Course submitted for admin review.");
+      console.log(`[BackgroundUpload] Job ${jobId} completed for course ${courseId}.`);
 
-        const admins = await Users.findAll({ where: { role: "admin" } });
-        const teacher = await Users.findByPk(userId);
-        const course = await courses.findByPk(courseId);
+      // Send admin notification emails in the background
+      try {
+        const fs = require("fs");
+        const path = require("path");
+        const settingsPath = path.join(__dirname, "../config/adminSettings.json");
+        let emailNewCourse = true;
+        try {
+          if (fs.existsSync(settingsPath)) {
+            const settings = JSON.parse(fs.readFileSync(settingsPath, "utf8"));
+            emailNewCourse = settings.emailNewCourse !== false;
+          }
+        } catch (e) { /* default true */ }
 
-        for (const admin of admins) {
-          if (admin.email) {
-            try {
-              await sendEmail(
-                admin.email,
-                "PlovDev Admin - New Course Submitted for Review",
-                getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
-              );
-            } catch (mailErr) {
-              console.error("[BackgroundUpload] Failed to send admin email:", mailErr.message);
+        if (emailNewCourse) {
+          const { Users } = require("../models");
+          const sendEmail = require("./sendEmail");
+          const { getAdminCourseSubmissionNotificationEmail } = require("./emailTemplates");
+
+          const admins = await Users.findAll({ where: { role: "admin" } });
+          const teacher = await Users.findByPk(userId);
+          const course = await courses.findByPk(courseId);
+
+          for (const admin of admins) {
+            if (admin.email) {
+              try {
+                await sendEmail(
+                  admin.email,
+                  "PlovDev Admin - New Course Submitted for Review",
+                  getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
+                );
+              } catch (mailErr) {
+                console.error("[BackgroundUpload] Failed to send admin email:", mailErr.message);
+              }
             }
           }
         }
+      } catch (emailErr) {
+        console.error("[BackgroundUpload] Failed to send admin review notifications:", emailErr.message);
       }
-    } catch (emailErr) {
-      console.error("[BackgroundUpload] Failed to send admin review notifications:", emailErr.message);
+    } else {
+      // Set job to done first so that the user UI finishes immediately!
+      await updateJob("done", 100, "All files uploaded! Course saved as draft.");
+      console.log(`[BackgroundUpload] Job ${jobId} completed for course ${courseId} as draft.`);
     }
 
   } catch (unexpectedErr) {
