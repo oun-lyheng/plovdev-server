@@ -235,6 +235,14 @@ const getPayoutReceiptEmail = (fullName, payout) => {
     day: 'numeric'
   });
 
+  const receiptButton = payout.receipt_url ? `
+          <div style="text-align: center; margin: 24px 0 16px 0;">
+            <a href="${payout.receipt_url}" target="_blank" style="display: inline-block; background-color: #E65100; color: #ffffff; text-decoration: none; padding: 12px 24px; font-size: 14px; font-weight: bold; border-radius: 8px; box-shadow: 0 4px 6px rgba(230, 81, 0, 0.25);">
+              View Transaction Receipt
+            </a>
+          </div>
+  ` : '';
+
   return `
     <!DOCTYPE html>
     <html>
@@ -357,6 +365,8 @@ const getPayoutReceiptEmail = (fullName, payout) => {
               <span class="receipt-value">$${amountStr}</span>
             </div>
           </div>
+          
+          ${receiptButton}
           
           <p>The funds should reflect in your registered payout account shortly. If you have any questions or did not receive this transfer, please contact support.</p>
         </div>
