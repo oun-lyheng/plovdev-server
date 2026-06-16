@@ -1047,6 +1047,35 @@ const updatePayoutDetails = async (req, res) => {
     is_verified: true
   });
 
+  // Create Admin Notification
+  try {
+      const { admin_notifications, Users } = require("../models");
+      const user = await Users.findByPk(userId);
+      const adminNotification = await admin_notifications.create({
+          title: "Pending Instructor Application",
+          message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
+          is_read: false,
+          userId: userId,
+          courseId: null
+      });
+
+      // Populated emit payload
+      const populatedNotification = await admin_notifications.findOne({
+          where: { id: adminNotification.id },
+          include: [
+              {
+                  model: Users,
+                  as: "user",
+                  attributes: { exclude: ["password"] }
+              }
+          ]
+      });
+      const { sendAdminNotification } = require("../utils/socket");
+      sendAdminNotification(populatedNotification);
+  } catch (notifErr) {
+      console.error("Failed to create/send admin notification for instructor application:", notifErr.message);
+  }
+
   // Return success response to the client
   res.status(200).json({
     status: 'success',

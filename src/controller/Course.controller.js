@@ -597,6 +597,39 @@ const submitCourse = async (req, res) => {
       status : "pending review"
     })
 
+    // Create Admin Notification
+    try {
+        const { admin_notifications, Users } = require("../models");
+        const adminNotification = await admin_notifications.create({
+            title: "New Course Submitted",
+            message: `The course "${course.title_en}" has been submitted for review by ${req.user.fullName || "an instructor"}.`,
+            is_read: false,
+            userId: teacherId,
+            courseId: course.id
+        });
+
+        // Populated emit payload
+        const populatedNotification = await admin_notifications.findOne({
+            where: { id: adminNotification.id },
+            include: [
+                {
+                    model: Users,
+                    as: "user",
+                    attributes: { exclude: ["password"] }
+                },
+                {
+                    model: require("../models").courses,
+                    as: "course",
+                    attributes: ["id", "title_en", "price"]
+                }
+            ]
+        });
+        const { sendAdminNotification } = require("../utils/socket");
+        sendAdminNotification(populatedNotification);
+    } catch (notifErr) {
+        console.error("Failed to create/send admin notification for course submission:", notifErr.message);
+    }
+
     res.json({ message: 'Course submitted for review successfully!' });
 
     // Send course submission email to admins asynchronously in the background

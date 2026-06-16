@@ -37,6 +37,30 @@ module.exports = (sequelize, DataTypes) => {
     {
       sequelize,
       modelName: "enrollments",
+      hooks: {
+        afterCreate: async (enrollment, options) => {
+          try {
+            await sequelize.models.courses.increment('totalStudents', {
+              by: 1,
+              where: { id: enrollment.courseId },
+              transaction: options.transaction
+            });
+          } catch (err) {
+            console.error("Failed to increment course totalStudents:", err.message);
+          }
+        },
+        afterDestroy: async (enrollment, options) => {
+          try {
+            await sequelize.models.courses.decrement('totalStudents', {
+              by: 1,
+              where: { id: enrollment.courseId },
+              transaction: options.transaction
+            });
+          } catch (err) {
+            console.error("Failed to decrement course totalStudents:", err.message);
+          }
+        }
+      }
     },
   );
   return enrollments;

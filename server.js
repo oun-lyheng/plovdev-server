@@ -4,12 +4,12 @@ const express = require('express')
 const morgan = require('morgan');
 const passport = require("passport") ;
 const { Op } = require('sequelize');
-const { refreshTokens } = require('./src/models');
+const { sequelize, refreshTokens } = require('./src/models');
 const cron = require('node-cron');
 const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
-const { startPayoutCron } = require('./src/utils/payoutCron');
+const { startPayoutCron, runPayoutsCalculationJob } = require('./src/utils/payoutCron');
 const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
@@ -70,10 +70,11 @@ app.use(cookieParser());
 const port = process.env.PORT || 3000;
 
 app.use(cors({
-  origin: [process.env.FRONTEND_URL , process.env.NGROK_URL] ,
+  origin: [process.env.FRONTEND_URL] ,
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-  exposedHeaders: ['Authorization']
+  exposedHeaders: ['Authorization'],
+  maxAge: 86400
 }));
 
 app.set("trust proxy" , 1)
@@ -207,8 +208,27 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start background monthly payout scheduler
+// Sync courses totalStudents count on startup
+const syncCourseStudentCounts = async () => {
+  try {
+    await sequelize.query(`
+      UPDATE "courses"
+      SET "totalStudents" = (
+        SELECT COALESCE(COUNT(*), 0)
+        FROM "enrollments"
+        WHERE "enrollments"."courseId" = "courses"."id"
+      );
+    `);
+    console.log("Synchronized courses totalStudents counts with enrollments table.");
+  } catch (error) {
+    console.error("Failed to synchronize course student counts:", error.message);
+  }
+};
+
+// Start background monthly payout scheduler and run on startup for instant updates
 startPayoutCron();
+runPayoutsCalculationJob();
+syncCourseStudentCounts();
 
 server.listen(port, () => {
   console.log(`Running on port: ${port}`)

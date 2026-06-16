@@ -235,6 +235,14 @@ const getPayoutReceiptEmail = (fullName, payout) => {
     day: 'numeric'
   });
 
+  const receiptButton = payout.receipt_url ? `
+          <div style="text-align: center; margin: 24px 0 16px 0;">
+            <a href="${payout.receipt_url}" target="_blank" style="display: inline-block; background-color: #E65100; color: #ffffff; text-decoration: none; padding: 12px 24px; font-size: 14px; font-weight: bold; border-radius: 8px; box-shadow: 0 4px 6px rgba(230, 81, 0, 0.25);">
+              View Transaction Receipt
+            </a>
+          </div>
+  ` : '';
+
   return `
     <!DOCTYPE html>
     <html>
@@ -357,6 +365,8 @@ const getPayoutReceiptEmail = (fullName, payout) => {
               <span class="receipt-value">$${amountStr}</span>
             </div>
           </div>
+          
+          ${receiptButton}
           
           <p>The funds should reflect in your registered payout account shortly. If you have any questions or did not receive this transfer, please contact support.</p>
         </div>
@@ -573,25 +583,121 @@ const getAdminCourseSubmissionNotificationEmail = (adminName, teacherName, cours
     <html>
     <head>
       <meta charset="utf-8">
-      <title>New Course Submission - PlovDev</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>New Course Submission</title>
       <style>
-        body { font-family: sans-serif; background-color: #f4f6f8; padding: 20px; }
-        .container { max-width: 600px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 8px; border: 1px solid #ddd; }
-        .header { background: #FFA000; color: #fff; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-        .content { padding: 20px; line-height: 1.6; color: #333; }
-        .footer { text-align: center; font-size: 12px; color: #777; margin-top: 20px; }
+        body {
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+          background-color: #f4f6f8;
+          margin: 0;
+          padding: 0;
+          -webkit-font-smoothing: antialiased;
+        }
+        .container {
+          max-width: 600px;
+          margin: 40px auto;
+          background-color: #ffffff;
+          border-radius: 12px;
+          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+          overflow: hidden;
+          border: 1px solid #eef2f6;
+        }
+        .header {
+          background: linear-gradient(135deg, #FFC107, #FFA000);
+          padding: 35px 20px;
+          text-align: center;
+          color: #1a1a1a;
+        }
+        .header h1 {
+          margin: 0;
+          font-size: 24px;
+          font-weight: 700;
+          letter-spacing: 0.5px;
+        }
+        .content {
+          padding: 40px 30px;
+          color: #333333;
+          line-height: 1.6;
+        }
+        .content h2 {
+          margin-top: 0;
+          font-size: 20px;
+          color: #1a1a1a;
+          font-weight: 600;
+        }
+        .content p {
+          font-size: 15px;
+          color: #555555;
+          margin: 16px 0;
+        }
+        .details-card {
+          background-color: #fcfcfd;
+          border-left: 4px solid #FFA000;
+          border-top: 1px solid #eef2f6;
+          border-right: 1px solid #eef2f6;
+          border-bottom: 1px solid #eef2f6;
+          border-radius: 8px;
+          padding: 20px;
+          margin: 30px 0;
+        }
+        .details-row {
+          margin-bottom: 12px;
+          font-size: 14px;
+        }
+        .details-row:last-child {
+          margin-bottom: 0;
+        }
+        .details-label {
+          color: #666666;
+          font-weight: 600;
+        }
+        .details-value {
+          color: #1a1a1a;
+        }
+        .footer {
+          background-color: #fafbfc;
+          padding: 20px;
+          text-align: center;
+          border-top: 1px solid #eef2f6;
+          font-size: 12px;
+          color: #888888;
+        }
+        .footer a {
+          color: #E65100;
+          text-decoration: none;
+        }
       </style>
     </head>
     <body>
       <div class="container">
-        <div class="header"><h2>New Course Submitted for Review</h2></div>
-        <div class="content">
-          <p>Hello ${adminName},</p>
-          <p>The instructor <strong>${teacherName}</strong> has submitted a new course for review:</p>
-          <p><strong>Course Title:</strong> ${courseTitle}</p>
-          <p>Please log in to the Admin Dashboard to review and approve/reject this course submission.</p>
+        <div class="header">
+          <h1>New Course Submitted</h1>
         </div>
-        <div class="footer"><p>© PlovDev Admin Portal</p></div>
+        <div class="content">
+          <h2>Hello ${adminName || "Administrator"},</h2>
+          <p>A new course has been submitted for review on PlovDev. Please review the details below:</p>
+          
+          <div class="details-card">
+            <div class="details-row">
+              <span class="details-label">Instructor Name:</span>
+              <span class="details-value">${teacherName}</span>
+            </div>
+            <div class="details-row">
+              <span class="details-label">Course Title:</span>
+              <span class="details-value">${courseTitle}</span>
+            </div>
+            <div class="details-row">
+              <span class="details-label">Submitted On:</span>
+              <span class="details-value">${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>
+            </div>
+          </div>
+          
+          <p>Please log in to your Admin Portal to inspect the course content and decide whether to approve or reject the submission.</p>
+        </div>
+        <div class="footer">
+          <p>© ${new Date().getFullYear()} PlovDev Admin Portal. All rights reserved.</p>
+          <p>Need support? Contact us at <a href="mailto:support@plovdev.com">support@plovdev.com</a></p>
+        </div>
       </div>
     </body>
     </html>
@@ -604,25 +710,121 @@ const getAdminPayoutRequestNotificationEmail = (adminName, teacherName, amount) 
     <html>
     <head>
       <meta charset="utf-8">
-      <title>New Payout Request - PlovDev</title>
+      <meta name="viewport" content="width=device-width, initial-scale=1.0">
+      <title>New Payout Request</title>
       <style>
-        body { font-family: sans-serif; background-color: #f4f6f8; padding: 20px; }
-        .container { max-width: 600px; margin: 0 auto; background: #fff; padding: 30px; border-radius: 8px; border: 1px solid #ddd; }
-        .header { background: #FFA000; color: #fff; padding: 20px; text-align: center; border-radius: 8px 8px 0 0; }
-        .content { padding: 20px; line-height: 1.6; color: #333; }
-        .footer { text-align: center; font-size: 12px; color: #777; margin-top: 20px; }
+        body {
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+          background-color: #f4f6f8;
+          margin: 0;
+          padding: 0;
+          -webkit-font-smoothing: antialiased;
+        }
+        .container {
+          max-width: 600px;
+          margin: 40px auto;
+          background-color: #ffffff;
+          border-radius: 12px;
+          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+          overflow: hidden;
+          border: 1px solid #eef2f6;
+        }
+        .header {
+          background: linear-gradient(135deg, #FFC107, #FFA000);
+          padding: 35px 20px;
+          text-align: center;
+          color: #1a1a1a;
+        }
+        .header h1 {
+          margin: 0;
+          font-size: 24px;
+          font-weight: 700;
+          letter-spacing: 0.5px;
+        }
+        .content {
+          padding: 40px 30px;
+          color: #333333;
+          line-height: 1.6;
+        }
+        .content h2 {
+          margin-top: 0;
+          font-size: 20px;
+          color: #1a1a1a;
+          font-weight: 600;
+        }
+        .content p {
+          font-size: 15px;
+          color: #555555;
+          margin: 16px 0;
+        }
+        .details-card {
+          background-color: #fcfcfd;
+          border-left: 4px solid #FFA000;
+          border-top: 1px solid #eef2f6;
+          border-right: 1px solid #eef2f6;
+          border-bottom: 1px solid #eef2f6;
+          border-radius: 8px;
+          padding: 20px;
+          margin: 30px 0;
+        }
+        .details-row {
+          margin-bottom: 12px;
+          font-size: 14px;
+        }
+        .details-row:last-child {
+          margin-bottom: 0;
+        }
+        .details-label {
+          color: #666666;
+          font-weight: 600;
+        }
+        .details-value {
+          color: #1a1a1a;
+        }
+        .footer {
+          background-color: #fafbfc;
+          padding: 20px;
+          text-align: center;
+          border-top: 1px solid #eef2f6;
+          font-size: 12px;
+          color: #888888;
+        }
+        .footer a {
+          color: #E65100;
+          text-decoration: none;
+        }
       </style>
     </head>
     <body>
       <div class="container">
-        <div class="header"><h2>New Teacher Payout Request</h2></div>
-        <div class="content">
-          <p>Hello ${adminName},</p>
-          <p>The instructor <strong>${teacherName}</strong> has requested a payout:</p>
-          <p><strong>Net Amount:</strong> $${parseFloat(amount).toFixed(2)}</p>
-          <p>Please log in to the Admin Dashboard to review the request and complete the bank transfer.</p>
+        <div class="header">
+          <h1>New Payout Request</h1>
         </div>
-        <div class="footer"><p>© PlovDev Admin Portal</p></div>
+        <div class="content">
+          <h2>Hello ${adminName || "Administrator"},</h2>
+          <p>A monthly teacher payout request has been generated automatically on PlovDev. Please review the details below:</p>
+          
+          <div class="details-card">
+            <div class="details-row">
+              <span class="details-label">Instructor Name:</span>
+              <span class="details-value">${teacherName}</span>
+            </div>
+            <div class="details-row">
+              <span class="details-label">Net Amount:</span>
+              <span class="details-value" style="font-weight: 700; color: #E65100;">$${parseFloat(amount).toFixed(2)}</span>
+            </div>
+            <div class="details-row">
+              <span class="details-label">Generated On:</span>
+              <span class="details-value">${new Date().toLocaleDateString('en-US', { year: 'numeric', month: 'long', day: 'numeric' })}</span>
+            </div>
+          </div>
+          
+          <p>Please log in to your Admin Portal to approve the payout request, process the transfer, and upload the bank transfer receipt.</p>
+        </div>
+        <div class="footer">
+          <p>© ${new Date().getFullYear()} PlovDev Admin Portal. All rights reserved.</p>
+          <p>Need support? Contact us at <a href="mailto:support@plovdev.com">support@plovdev.com</a></p>
+        </div>
       </div>
     </body>
     </html>

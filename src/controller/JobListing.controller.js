@@ -146,6 +146,34 @@ const createJobListing = async (req, res) => {
 
         const job = await JobListing.create(jobData);
 
+        if (job.status === 'pending review') {
+            try {
+                const { admin_notifications, Users } = require('../models');
+                const adminNotification = await admin_notifications.create({
+                    title: "New Job Listing Submitted",
+                    message: `A new job listing "${job.title}" at "${job.company_name}" has been submitted for review by recruiter ${req.user.fullName || req.user.userName || 'Recruiter'}.`,
+                    is_read: false,
+                    userId: req.user.id,
+                    courseId: null
+                });
+
+                const populatedNotification = await admin_notifications.findOne({
+                    where: { id: adminNotification.id },
+                    include: [
+                        {
+                            model: Users,
+                            as: "user",
+                            attributes: { exclude: ["password"] }
+                        }
+                    ]
+                });
+                const { sendAdminNotification } = require("../utils/socket");
+                sendAdminNotification(populatedNotification);
+            } catch (notifErr) {
+                console.error("Failed to create/send admin notification for job creation:", notifErr.message);
+            }
+        }
+
         res.status(201).json({
             status: 'success',
             message: 'Job opening created successfully, pending admin review.',
@@ -257,6 +285,34 @@ const updateRecruiterJob = async (req, res) => {
         };
 
         await job.update(updatedData);
+
+        if (job.status === 'pending review') {
+            try {
+                const { admin_notifications, Users } = require('../models');
+                const adminNotification = await admin_notifications.create({
+                    title: "Job Listing Updated",
+                    message: `The job listing "${job.title}" at "${job.company_name}" has been updated and is pending review.`,
+                    is_read: false,
+                    userId: req.user.id,
+                    courseId: null
+                });
+
+                const populatedNotification = await admin_notifications.findOne({
+                    where: { id: adminNotification.id },
+                    include: [
+                        {
+                            model: Users,
+                            as: "user",
+                            attributes: { exclude: ["password"] }
+                        }
+                    ]
+                });
+                const { sendAdminNotification } = require("../utils/socket");
+                sendAdminNotification(populatedNotification);
+            } catch (notifErr) {
+                console.error("Failed to create/send admin notification for job update:", notifErr.message);
+            }
+        }
 
         res.status(200).json({
             status: 'success',
