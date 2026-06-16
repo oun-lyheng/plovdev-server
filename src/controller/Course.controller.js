@@ -11,8 +11,23 @@ const createCourse = async (req, res) => {
   try {
     const teacherId = req.user.id;
 
+    // Check for pending course limit (admins bypass this check)
+    if (req.user?.role !== 'admin') {
+      const maxPendingCourses = isNaN(parseInt(process.env.MAX_PENDING_COURSES)) ? 5 : parseInt(process.env.MAX_PENDING_COURSES);
+      const pendingCoursesCount = await courses.count({
+        where: { teacherId, status: "pending review" }
+      });
+      if (pendingCoursesCount >= maxPendingCourses) {
+        return res.status(400).json({
+          message: "You have reached the maximum limit of courses pending review. Please wait for the administrator to review your existing submissions before creating a new course."
+        });
+      }
+    }
+
+
     const { title_en, description, price, original_price, what_you_learn , category_id, meta_title, meta_keywords, meta_description} =
       req.body;
+
 
       // parse to float
     const parsedPrice = price ? parseFloat(price) : 0
@@ -605,6 +620,19 @@ const submitCourse = async (req, res) => {
       })
     }
 
+    // Check for pending course limit (admins bypass this check)
+    if (req.user?.role !== 'admin') {
+      const maxPendingCourses = isNaN(parseInt(process.env.MAX_PENDING_COURSES)) ? 5 : parseInt(process.env.MAX_PENDING_COURSES);
+      const pendingCoursesCount = await courses.count({
+        where: { teacherId, status: "pending review" }
+      });
+      if (pendingCoursesCount >= maxPendingCourses) {
+        return res.status(400).json({
+          message: "You have reached the maximum limit of courses pending review. Please wait for the administrator to review your existing submissions before submitting this course."
+        });
+      }
+    }
+
     // TOGGLE PUBLISH STATUS
     await course.update({
       status : "pending review"
@@ -1180,13 +1208,27 @@ const createCourseAsync = async (req, res) => {
 
     // Parse metadata JSON from the 'meta' form field
     let meta;
+
     try {
       meta = JSON.parse(req.body.meta || "{}");
     } catch {
       return res.status(400).json({ message: "Invalid metadata JSON in 'meta' field" });
     }
 
-    const { course: courseMeta = {}, sections: sectionsMeta = [] } = meta;
+    const { course: courseMeta = {}, sections: sectionsMeta = [], submitForReview = true } = meta;
+
+    // Check for pending course limit (admins bypass this check, and drafts bypass this check)
+    if (req.user?.role !== 'admin' && submitForReview) {
+      const maxPendingCourses = isNaN(parseInt(process.env.MAX_PENDING_COURSES)) ? 5 : parseInt(process.env.MAX_PENDING_COURSES);
+      const pendingCoursesCount = await courses.count({
+        where: { teacherId, status: "pending review" }
+      });
+      if (pendingCoursesCount >= maxPendingCourses) {
+        return res.status(400).json({
+          message: "You have reached the maximum limit of courses pending review. Please wait for the administrator to review your existing submissions before creating a new course."
+        });
+      }
+    }
 
     if (!courseMeta.title_en || !courseMeta.title_en.trim()) {
       return res.status(400).json({ message: "Course title is required!" });
@@ -1302,7 +1344,7 @@ const createCourseAsync = async (req, res) => {
     const io = req.io;
 
     setImmediate(() => {
-      processUploadJob(jobId, teacherId, course.id, thumbnailBuffer, videoTasks, io)
+      processUploadJob(jobId, teacherId, course.id, thumbnailBuffer, videoTasks, io, submitForReview)
         .catch((err) => {
           console.error("[createCourseAsync] Background worker crash:", err.message);
         });

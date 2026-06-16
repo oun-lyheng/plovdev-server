@@ -84,12 +84,28 @@ const getJobListingById = async (req, res) => {
     });
 };
 
-// POST /api/v1/jobs (Create a new job listing - Recruiter route)
 const createJobListing = async (req, res) => {
     try {
+        const userId = req.user?.id;
+
+        // Check for pending job limit (admins bypass this check, and drafts bypass this check)
+        if (req.user?.role !== 'admin' && req.body.status !== 'draft') {
+            const maxPendingJobs = isNaN(parseInt(process.env.MAX_PENDING_JOBS)) ? 10 : parseInt(process.env.MAX_PENDING_JOBS);
+            const pendingJobsCount = await JobListing.count({
+                where: { userId, status: 'pending review' }
+            });
+            if (pendingJobsCount >= maxPendingJobs) {
+                return res.status(400).json({
+                    message: "You have reached the maximum limit of job listings pending review. Please wait for the administrator to review your existing submissions before creating a new job."
+                });
+            }
+        }
+
+
         const {
             company_name,
             title,
+
             emp_type,
             description,
             location,
@@ -105,8 +121,8 @@ const createJobListing = async (req, res) => {
             status
         } = req.body;
 
-        // Validation
-        if (!title || !company_name) {
+        // Validation - bypass for drafts
+        if (status !== 'draft' && (!title || !company_name)) {
             throw new AppError('Job title and company name are required', 400);
         }
 
@@ -124,8 +140,8 @@ const createJobListing = async (req, res) => {
         }
 
         const jobData = {
-            company_name,
-            title,
+            company_name: status === 'draft' ? (company_name || 'Not Specified') : company_name,
+            title: status === 'draft' ? (title || 'Untitled Draft') : title,
             emp_type: emp_type || 'Full-Time',
             description: description || '',
             location: location || 'Phnom Penh, Cambodia',
@@ -176,7 +192,7 @@ const createJobListing = async (req, res) => {
 
         res.status(201).json({
             status: 'success',
-            message: 'Job opening created successfully, pending admin review.',
+            message: job.status === 'draft' ? 'Job draft saved successfully.' : 'Job opening created successfully, pending admin review.',
             data: job
         });
     } catch (error) {
@@ -265,10 +281,29 @@ const updateRecruiterJob = async (req, res) => {
             }
         }
 
+        const targetStatus = status !== undefined ? status : (job.status === 'draft' ? 'draft' : 'pending review');
+
+        // If transitioning from draft/other status to pending review, check the quota limit
+        if (targetStatus === 'pending review' && job.status !== 'pending review' && req.user?.role !== 'admin') {
+            const maxPendingJobs = isNaN(parseInt(process.env.MAX_PENDING_JOBS)) ? 10 : parseInt(process.env.MAX_PENDING_JOBS);
+            const pendingJobsCount = await JobListing.count({
+                where: { userId: req.user.id, status: 'pending review' }
+            });
+            if (pendingJobsCount >= maxPendingJobs) {
+                return res.status(400).json({
+                    message: "You have reached the maximum limit of job listings pending review. Please wait for the administrator to review your existing submissions before submitting this job."
+                });
+            }
+        }
+
         // Prepare updated data
         const updatedData = {
-            company_name: company_name !== undefined ? company_name : job.company_name,
-            title: title !== undefined ? title : job.title,
+            company_name: company_name !== undefined 
+                ? (targetStatus === 'draft' ? (company_name || 'Not Specified') : company_name) 
+                : job.company_name,
+            title: title !== undefined 
+                ? (targetStatus === 'draft' ? (title || 'Untitled Draft') : title) 
+                : job.title,
             emp_type: emp_type !== undefined ? emp_type : job.emp_type,
             description: description !== undefined ? description : job.description,
             location: location !== undefined ? location : job.location,
@@ -281,7 +316,7 @@ const updateRecruiterJob = async (req, res) => {
             open_positions: open_positions !== undefined ? (open_positions ? parseInt(open_positions) : 1) : job.open_positions,
             company_logo: uploadedLogoUrl !== undefined ? uploadedLogoUrl : job.company_logo,
             expires_at: expires_at !== undefined ? (expires_at ? new Date(expires_at) : null) : job.expires_at,
-            status: status !== undefined ? status : 'pending review'
+            status: targetStatus
         };
 
         await job.update(updatedData);
@@ -316,7 +351,7 @@ const updateRecruiterJob = async (req, res) => {
 
         res.status(200).json({
             status: 'success',
-            message: 'Job listing updated successfully, pending admin review.',
+            message: targetStatus === 'draft' ? 'Job draft updated successfully.' : 'Job listing updated successfully, pending admin review.',
             data: job
         });
     } catch (error) {

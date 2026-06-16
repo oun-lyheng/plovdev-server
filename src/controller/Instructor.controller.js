@@ -296,7 +296,7 @@ const getTeacherDashboard = async (req, res) => {
 
     // Retrieve progress record percentage completion
     const progress = progressMap[course.id];
-    const percentage = progress ? Math.round(parseFloat(progress.percentage || 0) * 100) : 0;
+    const percentage = progress ? Math.round(parseFloat(progress.percentage || 0)) : 0;
 
     // Resolve "Up Next" lesson title in strict curriculum order
     const courseSections = sectionsMap[course.id] || [];
@@ -441,7 +441,7 @@ const getTeacherStudents = async (req, res) => {
     // Get the progress percent for this student and course
     const progressKey = `${enrollment.userId}_${enrollment.courseId}`;
     const progress = progressMap.get(progressKey);
-    const progressPercent = progress ? Math.round(parseFloat(progress.percentage || 0) * 100) : 0;
+    const progressPercent = progress ? Math.round(parseFloat(progress.percentage || 0)) : 0;
 
     // Determine status (Active if progress is 5% or higher, Inactive otherwise to match mockup)
     const status = progressPercent >= 5 ? 'Active' : 'Inactive';
