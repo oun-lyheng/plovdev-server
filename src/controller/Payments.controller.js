@@ -115,6 +115,12 @@ const createPayment = async (req, res) => {
                                     percentage: 0,
                                     is_completed: false
                                 }, { transaction });
+
+                                await courses.increment('totalStudents', {
+                                    by: 1,
+                                    where: { id: payment.courseId },
+                                    transaction
+                                });
                             }
 
                             // Create Admin Notification
@@ -385,6 +391,12 @@ const  checkoutTransactions = async (req, res) => {
                                         percentage: 0,
                                         is_completed: false
                                     }, { transaction });
+
+                                    await courses.increment('totalStudents', {
+                                        by: 1,
+                                        where: { id: finalCourseId },
+                                        transaction
+                                    });
                                 }
 
                                 const user = await Users.findByPk(finalUserId, { transaction });
@@ -458,6 +470,12 @@ const  checkoutTransactions = async (req, res) => {
                                     percentage: 0,
                                     is_completed: false
                                 }, { transaction });
+
+                                await courses.increment('totalStudents', {
+                                    by: 1,
+                                    where: { id: payment.courseId },
+                                    transaction
+                                });
                             }
 
                             const user = await Users.findByPk(payment.userId, { transaction });
@@ -610,6 +628,12 @@ const  checkoutTransactions = async (req, res) => {
                             percentage: 0,
                             is_completed: false
                         }, { transaction });
+
+                        await courses.increment('totalStudents', {
+                            by: 1,
+                            where: { id: payment.courseId },
+                            transaction
+                        });
                     }
 
                     // Create Admin Notification
@@ -788,6 +812,12 @@ const handlePaymentWebhook = async (req, res) => {
                             percentage: 0,
                             is_completed: false
                         }, { transaction });
+
+                        await courses.increment('totalStudents', {
+                            by: 1,
+                            where: { id: payment.courseId },
+                            transaction
+                        });
                     }
 
                     // Create Admin Notification

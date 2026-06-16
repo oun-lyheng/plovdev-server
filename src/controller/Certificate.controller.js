@@ -1,5 +1,6 @@
-const { Certificate, courses, Users, user_profiles } = require('../models');
+const { Certificate, courses, Users, user_profiles, course_progress } = require('../models');
 const AppError = require('../utils/appError');
+const { v4: uuidv4 } = require('uuid');
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  CERTIFICATES
@@ -20,6 +21,29 @@ const getMyCertificates = async (req, res) => {
   // 1. Extract the authenticated user's ID from the decoded JWT token
   const userId = req.user.id;
 
+  // Auto-generate certificates for completed courses if not already present
+  try {
+    const completedProgresses = await course_progress.findAll({
+      where: { userId, is_completed: true }
+    });
+
+    for (const progress of completedProgresses) {
+      const existingCert = await Certificate.findOne({
+        where: { userId, courseId: progress.courseId }
+      });
+      if (!existingCert) {
+        await Certificate.create({
+          verification_id: uuidv4(),
+          issued_at: progress.complete_at || progress.updatedAt || new Date(),
+          userId,
+          courseId: progress.courseId
+        });
+      }
+    }
+  } catch (err) {
+    console.error("Failed to auto-generate certificates on fetch:", err.message);
+  }
+
   // 2. Fetch all certificates belonging to this user, enriched with:
   //    - The course they completed (title + thumbnail for the certificate card)
   //    - The teacher who created that course (name displayed on certificate)
@@ -30,7 +54,7 @@ const getMyCertificates = async (req, res) => {
         model: courses,
         as: 'course',
         // Fields needed to render the certificate card on the "My Learning → Certificate" tab
-        attributes: ['id', 'title_en', 'thumbnailUrl', 'total_duration_secs'],
+        attributes: ['id', 'title_en', 'description', 'thumbnailUrl', 'total_duration_secs'],
         include: [
           {
             // Include the course instructor's info — shown as "Instructor: <name>" on cert

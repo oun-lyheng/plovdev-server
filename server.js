@@ -141,6 +141,9 @@ app.use('/api/v1', favoriteRoutes);
 const uploadJobRoutes = require('./src/routes/UploadJob.route');
 app.use('/api/v1', uploadJobRoutes);
 
+const reviewRoutes = require('./src/routes/Review.routes');
+app.use('/api/v1', reviewRoutes);
+
 
 
 // TESTING THE BACKEND HEALTH
