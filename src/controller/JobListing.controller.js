@@ -84,12 +84,28 @@ const getJobListingById = async (req, res) => {
     });
 };
 
-// POST /api/v1/jobs (Create a new job listing - Recruiter route)
 const createJobListing = async (req, res) => {
     try {
+        const userId = req.user?.id;
+
+        // Check for pending job limit (admins bypass this check)
+        if (req.user?.role !== 'admin') {
+            const maxPendingJobs = isNaN(parseInt(process.env.MAX_PENDING_JOBS)) ? 10 : parseInt(process.env.MAX_PENDING_JOBS);
+            const pendingJobsCount = await JobListing.count({
+                where: { userId, status: 'pending review' }
+            });
+            if (pendingJobsCount >= maxPendingJobs) {
+                return res.status(400).json({
+                    message: "You have reached the maximum limit of job listings pending review. Please wait for the administrator to review your existing submissions before creating a new job."
+                });
+            }
+        }
+
+
         const {
             company_name,
             title,
+
             emp_type,
             description,
             location,
