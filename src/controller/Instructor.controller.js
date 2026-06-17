@@ -57,9 +57,11 @@ const getTeacherDashboard = async (req, res) => {
     });
     totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
 
-    // Metric 4: Compute the average user rating across all owned courses
+    // Metric 4: Compute the average user rating — only divide by courses that have actual ratings (>0)
+    // Courses in draft/rejected/pending review have 0 rating and should not dilute the average
     const ratingSum = teacherCourses.reduce((acc, c) => acc + parseFloat(c.avgRating || 0), 0);
-    avgRating = totalCoursesCount > 0 ? parseFloat((ratingSum / totalCoursesCount).toFixed(1)) : 0.00;
+    const ratedCoursesCount = teacherCourses.filter(c => parseFloat(c.avgRating || 0) > 0).length;
+    avgRating = ratedCoursesCount > 0 ? parseFloat((ratingSum / ratedCoursesCount).toFixed(1)) : 0.00;
   }
 
   // Metric 5: Count of courses purchased by this instructor (when acting as a student)
@@ -1180,7 +1182,8 @@ const getTeacherProfile = async (req, res) => {
 
     // C. Calculate average rating across all courses
     const ratingSum = teacherCourses.reduce((acc, c) => acc + parseFloat(c.avgRating || 0), 0);
-    avgRating = totalCourses > 0 ? parseFloat((ratingSum / totalCourses).toFixed(1)) : 0.00;
+    const ratedCoursesCount = teacherCourses.filter(c => parseFloat(c.avgRating || 0) > 0).length;
+    avgRating = ratedCoursesCount > 0 ? parseFloat((ratingSum / ratedCoursesCount).toFixed(1)) : 0.00;
   }
 
   // Helper to format the signup date (e.g. "Apr 2026")
