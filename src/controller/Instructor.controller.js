@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { Users, user_profiles, courses, enrollments, payments, course_progress, LessonProgress, Certificate, sections, lessons, QaPost, QaReply, TeacherPayout } = require("../models");
+const { Users, user_profiles, courses, enrollments, payments, course_progress, LessonProgress, Certificate, sections, lessons, QaPost, QaReply, TeacherPayout, sequelize } = require("../models");
 const AppError = require("../utils/appError");
 const cloudinary = require("../config/cloudinary");
 const { uploadBufferImageToCloudinary } = require("../utils/uploadToCloudinary");
@@ -851,23 +851,57 @@ const replyToQuestion = async (req, res) => {
 const getTeacherPayouts = async (req, res) => {
   const teacherId = req.user.id;
 
-  // 1. Calculate Lifetime Earnings (sum of net payouts for APPROVED/Paid payouts)
-  const lifetimeSum = await TeacherPayout.sum('netPayout', {
+  // 1. Get all courses owned by this teacher
+  const teacherCourses = await courses.findAll({
+    where: { teacherId },
+    attributes: ['id']
+  });
+  const teacherCourseIds = teacherCourses.map(c => c.id);
+
+  // 2. Calculate Lifetime Earnings (all money earned from start, i.e., sum of teacherPayout of approved course sales)
+  let lifetimeEarnings = 0.00;
+  if (teacherCourseIds.length > 0) {
+    const totalEarnedSum = await payments.sum('teacherPayout', {
+      where: {
+        courseId: { [Op.in]: teacherCourseIds },
+        status: 'APPROVED'
+      }
+    });
+    lifetimeEarnings = totalEarnedSum ? parseFloat(totalEarnedSum) : 0.00;
+  }
+
+  // 3. Calculate Lifetime Approved/Paid Payouts
+  const approvedSum = await TeacherPayout.sum('netPayout', {
     where: {
       teacherId,
       status: { [Op.in]: ['APPROVED', 'Paid'] }
     }
   });
-  const lifetimeEarnings = lifetimeSum ? parseFloat(lifetimeSum) : 0.00;
+  const lifetimeApproved = approvedSum ? parseFloat(approvedSum) : 0.00;
 
-  // 2. Calculate Next Expected Payout (sum of net payouts for PENDING/Processing payouts)
-  const nextSum = await TeacherPayout.sum('netPayout', {
-    where: {
-      teacherId,
-      status: { [Op.in]: ['PENDING', 'Processing'] }
+  // 4. Next Expected Payout = real unpaid balance (lifetimeEarnings - already approved/paid)
+  // This ensures the teacher always sees the full amount they are owed, even if
+  // the cron-generated payout record was created before some new sales came in.
+  const nextExpectedPayout = Math.max(0, lifetimeEarnings - lifetimeApproved);
+
+  // 5. Available to Withdraw = same as Next Expected Payout (the full unpaid balance).
+  // Resets to 0 only when admin approves a payout.
+  const availableToWithdraw = nextExpectedPayout;
+
+  // 6. Keep the existing PENDING TeacherPayout record in sync with the real unpaid balance
+  // so the admin dashboard also shows the correct amount (not the stale cron snapshot).
+  if (nextExpectedPayout > 0) {
+    const pendingPayout = await TeacherPayout.findOne({
+      where: {
+        teacherId,
+        status: { [Op.in]: ['PENDING', 'Processing'] }
+      },
+      order: [['createdAt', 'DESC']]
+    });
+    if (pendingPayout && parseFloat(pendingPayout.netPayout) !== nextExpectedPayout) {
+      await pendingPayout.update({ netPayout: nextExpectedPayout });
     }
-  });
-  const nextExpectedPayout = nextSum ? parseFloat(nextSum) : 0.00;
+  }
 
   // Helper utility to format billing period string based on the payout month (always the month before)
   const formatBillingPeriod = (dateVal) => {
@@ -987,7 +1021,8 @@ const getTeacherPayouts = async (req, res) => {
     data: {
       stats: {
         lifetimeEarnings,
-        nextExpectedPayout
+        nextExpectedPayout,
+        availableToWithdraw
       },
       payoutHistory,
       courses: coursesList
