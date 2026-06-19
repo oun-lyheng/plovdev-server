@@ -213,7 +213,7 @@ const getDashboardStats = async (req, res) => {
 
     const pendingJobs = await JobListing.findAll({
         where: { status: 'pending review' },
-        attributes: ['id', 'title', 'company_name', 'createdAt']
+        attributes: ['id', 'title', 'company_name', 'createdAt', 'updatedAt']
     });
 
     const pendingCourses = await courses.findAll({
@@ -235,7 +235,7 @@ const getDashboardStats = async (req, res) => {
             type: 'job',
             title: `Job Approval: ${job.title} (${job.company_name})`,
             date: todayISO,
-            submittedAt: job.createdAt
+            submittedAt: job.updatedAt || job.createdAt
         })),
         ...pendingCourses.map(course => ({
             id: `course-${course.id}`,
@@ -1123,7 +1123,7 @@ const getAdminJobs = async (req, res) => {
         where: whereClause,
         limit: parseInt(limit),
         offset: parseInt(offset),
-        order: [['createdAt', 'DESC']]
+        order: [['updatedAt', 'DESC']]
     });
 
     res.status(200).json({
