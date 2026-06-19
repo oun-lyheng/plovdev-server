@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { sequelize, enrollments, courses, Users, course_progress, sections, lessons, LessonProgress } = require("../models");
+const { sequelize, enrollments, courses, Users, course_progress, sections, lessons, LessonProgress, payments } = require("../models");
 const AppError = require("../utils/appError");
 
 /**
@@ -77,6 +77,10 @@ const getMyEnrolledCourses = async (req, res) => {
                         required: false // in case progress hasn't been instantiated yet
                     }
                 ]
+            },
+            {
+                model: payments,
+                as: "payment"
             }
         ],
         order: [["enrollmentAt", "DESC"]]

@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { Users, user_profiles, courses, enrollments, payments, course_progress, LessonProgress, Certificate, sections, lessons, QaPost, QaReply, TeacherPayout } = require("../models");
+const { Users, user_profiles, courses, enrollments, payments, course_progress, LessonProgress, Certificate, sections, lessons, QaPost, QaReply, TeacherPayout, sequelize } = require("../models");
 const AppError = require("../utils/appError");
 const cloudinary = require("../config/cloudinary");
 const { uploadBufferImageToCloudinary } = require("../utils/uploadToCloudinary");
@@ -31,7 +31,7 @@ const getTeacherDashboard = async (req, res) => {
 
   // Initialize statistics card variables with default fallbacks
   let totalStudentCount = 0;
-  let totalCoursesCount = teacherCourses.length;
+  let totalCoursesCount = teacherCourses.filter(c => (c.status || "").toLowerCase() !== 'draft').length;
   let pendingCoursesCount = 0;
   let totalRevenue = 0.00;
   let avgRating = 0.00;
@@ -57,9 +57,11 @@ const getTeacherDashboard = async (req, res) => {
     });
     totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
 
-    // Metric 4: Compute the average user rating across all owned courses
+    // Metric 4: Compute the average user rating — only divide by courses that have actual ratings (>0)
+    // Courses in draft/rejected/pending review have 0 rating and should not dilute the average
     const ratingSum = teacherCourses.reduce((acc, c) => acc + parseFloat(c.avgRating || 0), 0);
-    avgRating = totalCoursesCount > 0 ? parseFloat((ratingSum / totalCoursesCount).toFixed(1)) : 0.00;
+    const ratedCoursesCount = teacherCourses.filter(c => parseFloat(c.avgRating || 0) > 0).length;
+    avgRating = ratedCoursesCount > 0 ? parseFloat((ratingSum / ratedCoursesCount).toFixed(1)) : 0.00;
   }
 
   // Metric 5: Count of courses purchased by this instructor (when acting as a student)
@@ -851,23 +853,57 @@ const replyToQuestion = async (req, res) => {
 const getTeacherPayouts = async (req, res) => {
   const teacherId = req.user.id;
 
-  // 1. Calculate Lifetime Earnings (sum of net payouts for APPROVED/Paid payouts)
-  const lifetimeSum = await TeacherPayout.sum('netPayout', {
+  // 1. Get all courses owned by this teacher
+  const teacherCourses = await courses.findAll({
+    where: { teacherId },
+    attributes: ['id']
+  });
+  const teacherCourseIds = teacherCourses.map(c => c.id);
+
+  // 2. Calculate Lifetime Earnings (all money earned from start, i.e., sum of teacherPayout of approved course sales)
+  let lifetimeEarnings = 0.00;
+  if (teacherCourseIds.length > 0) {
+    const totalEarnedSum = await payments.sum('teacherPayout', {
+      where: {
+        courseId: { [Op.in]: teacherCourseIds },
+        status: 'APPROVED'
+      }
+    });
+    lifetimeEarnings = totalEarnedSum ? parseFloat(totalEarnedSum) : 0.00;
+  }
+
+  // 3. Calculate Lifetime Approved/Paid Payouts
+  const approvedSum = await TeacherPayout.sum('netPayout', {
     where: {
       teacherId,
       status: { [Op.in]: ['APPROVED', 'Paid'] }
     }
   });
-  const lifetimeEarnings = lifetimeSum ? parseFloat(lifetimeSum) : 0.00;
+  const lifetimeApproved = approvedSum ? parseFloat(approvedSum) : 0.00;
 
-  // 2. Calculate Next Expected Payout (sum of net payouts for PENDING/Processing payouts)
-  const nextSum = await TeacherPayout.sum('netPayout', {
-    where: {
-      teacherId,
-      status: { [Op.in]: ['PENDING', 'Processing'] }
+  // 4. Next Expected Payout = real unpaid balance (lifetimeEarnings - already approved/paid)
+  // This ensures the teacher always sees the full amount they are owed, even if
+  // the cron-generated payout record was created before some new sales came in.
+  const nextExpectedPayout = Math.max(0, lifetimeEarnings - lifetimeApproved);
+
+  // 5. Available to Withdraw = same as Next Expected Payout (the full unpaid balance).
+  // Resets to 0 only when admin approves a payout.
+  const availableToWithdraw = nextExpectedPayout;
+
+  // 6. Keep the existing PENDING TeacherPayout record in sync with the real unpaid balance
+  // so the admin dashboard also shows the correct amount (not the stale cron snapshot).
+  if (nextExpectedPayout > 0) {
+    const pendingPayout = await TeacherPayout.findOne({
+      where: {
+        teacherId,
+        status: { [Op.in]: ['PENDING', 'Processing'] }
+      },
+      order: [['createdAt', 'DESC']]
+    });
+    if (pendingPayout && parseFloat(pendingPayout.netPayout) !== nextExpectedPayout) {
+      await pendingPayout.update({ netPayout: nextExpectedPayout });
     }
-  });
-  const nextExpectedPayout = nextSum ? parseFloat(nextSum) : 0.00;
+  }
 
   // Helper utility to format billing period string based on the payout month (always the month before)
   const formatBillingPeriod = (dateVal) => {
@@ -890,15 +926,24 @@ const getTeacherPayouts = async (req, res) => {
     order: [['periodMonth', 'DESC']]
   });
 
-  const payoutHistory = payoutHistoryList.map(p => ({
-    id: p.id,
-    date: p.paidAt || p.createdAt,
-    billingPeriod: formatBillingPeriod(p.periodMonth || p.createdAt),
-    amount: parseFloat(p.netPayout || 0.00),
-    paymentMethod: p.payment_method || 'ABA',
-    status: p.status || 'Processing',
-    receiptUrl: p.receipt_url || null
-  }));
+  // Retrieve teacher's bank name from profile
+  const teacherProfile = await user_profiles.findOne({ where: { userId: teacherId } });
+  const teacherBank = teacherProfile?.payoutAccount || 'ABA';
+
+  const payoutHistory = payoutHistoryList.map(p => {
+    const rawMethod = p.payment_method;
+    const finalMethod = (!rawMethod || rawMethod.toLowerCase() === 'cc') ? teacherBank : rawMethod;
+    return {
+      id: p.id,
+      date: p.paidAt || p.createdAt,
+      billingPeriod: formatBillingPeriod(p.periodMonth || p.createdAt),
+      amount: parseFloat(p.netPayout || 0.00),
+      paymentMethod: finalMethod,
+      bankName: finalMethod,
+      status: p.status || 'Processing',
+      receiptUrl: p.receipt_url || null
+    };
+  });
 
   // 4. Retrieve list of the teacher's published courses with enrollment counts, ratings, and course payouts
   const publishedCourses = await courses.findAll({
@@ -987,7 +1032,8 @@ const getTeacherPayouts = async (req, res) => {
     data: {
       stats: {
         lifetimeEarnings,
-        nextExpectedPayout
+        nextExpectedPayout,
+        availableToWithdraw
       },
       payoutHistory,
       courses: coursesList
@@ -1049,31 +1095,31 @@ const updatePayoutDetails = async (req, res) => {
 
   // Create Admin Notification
   try {
-      const { admin_notifications, Users } = require("../models");
-      const user = await Users.findByPk(userId);
-      const adminNotification = await admin_notifications.create({
-          title: "Pending Instructor Application",
-          message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
-          is_read: false,
-          userId: userId,
-          courseId: null
-      });
+    const { admin_notifications, Users } = require("../models");
+    const user = await Users.findByPk(userId);
+    const adminNotification = await admin_notifications.create({
+      title: "Pending Instructor Application",
+      message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
+      is_read: false,
+      userId: userId,
+      courseId: null
+    });
 
-      // Populated emit payload
-      const populatedNotification = await admin_notifications.findOne({
-          where: { id: adminNotification.id },
-          include: [
-              {
-                  model: Users,
-                  as: "user",
-                  attributes: { exclude: ["password"] }
-              }
-          ]
-      });
-      const { sendAdminNotification } = require("../utils/socket");
-      sendAdminNotification(populatedNotification);
+    // Populated emit payload
+    const populatedNotification = await admin_notifications.findOne({
+      where: { id: adminNotification.id },
+      include: [
+        {
+          model: Users,
+          as: "user",
+          attributes: { exclude: ["password"] }
+        }
+      ]
+    });
+    const { sendAdminNotification } = require("../utils/socket");
+    sendAdminNotification(populatedNotification);
   } catch (notifErr) {
-      console.error("Failed to create/send admin notification for instructor application:", notifErr.message);
+    console.error("Failed to create/send admin notification for instructor application:", notifErr.message);
   }
 
   // Return success response to the client
@@ -1126,7 +1172,7 @@ const getTeacherProfile = async (req, res) => {
 
   // Initialize aggregates
   let totalStudents = 0;
-  let totalCourses = teacherCourses.length;
+  let totalCourses = teacherCourses.filter(c => (c.status || "").toLowerCase() !== 'draft').length;
   let totalCertificates = 0;
   let avgRating = 0.00;
 
@@ -1145,7 +1191,8 @@ const getTeacherProfile = async (req, res) => {
 
     // C. Calculate average rating across all courses
     const ratingSum = teacherCourses.reduce((acc, c) => acc + parseFloat(c.avgRating || 0), 0);
-    avgRating = totalCourses > 0 ? parseFloat((ratingSum / totalCourses).toFixed(1)) : 0.00;
+    const ratedCoursesCount = teacherCourses.filter(c => parseFloat(c.avgRating || 0) > 0).length;
+    avgRating = ratedCoursesCount > 0 ? parseFloat((ratingSum / ratedCoursesCount).toFixed(1)) : 0.00;
   }
 
   // Helper to format the signup date (e.g. "Apr 2026")
