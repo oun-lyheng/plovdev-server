@@ -31,7 +31,7 @@ const getTeacherDashboard = async (req, res) => {
 
   // Initialize statistics card variables with default fallbacks
   let totalStudentCount = 0;
-  let totalCoursesCount = teacherCourses.length;
+  let totalCoursesCount = teacherCourses.filter(c => (c.status || "").toLowerCase() !== 'draft').length;
   let pendingCoursesCount = 0;
   let totalRevenue = 0.00;
   let avgRating = 0.00;
@@ -926,15 +926,24 @@ const getTeacherPayouts = async (req, res) => {
     order: [['periodMonth', 'DESC']]
   });
 
-  const payoutHistory = payoutHistoryList.map(p => ({
-    id: p.id,
-    date: p.paidAt || p.createdAt,
-    billingPeriod: formatBillingPeriod(p.periodMonth || p.createdAt),
-    amount: parseFloat(p.netPayout || 0.00),
-    paymentMethod: p.payment_method || 'ABA',
-    status: p.status || 'Processing',
-    receiptUrl: p.receipt_url || null
-  }));
+  // Retrieve teacher's bank name from profile
+  const teacherProfile = await user_profiles.findOne({ where: { userId: teacherId } });
+  const teacherBank = teacherProfile?.payoutAccount || 'ABA';
+
+  const payoutHistory = payoutHistoryList.map(p => {
+    const rawMethod = p.payment_method;
+    const finalMethod = (!rawMethod || rawMethod.toLowerCase() === 'cc') ? teacherBank : rawMethod;
+    return {
+      id: p.id,
+      date: p.paidAt || p.createdAt,
+      billingPeriod: formatBillingPeriod(p.periodMonth || p.createdAt),
+      amount: parseFloat(p.netPayout || 0.00),
+      paymentMethod: finalMethod,
+      bankName: finalMethod,
+      status: p.status || 'Processing',
+      receiptUrl: p.receipt_url || null
+    };
+  });
 
   // 4. Retrieve list of the teacher's published courses with enrollment counts, ratings, and course payouts
   const publishedCourses = await courses.findAll({
@@ -1086,31 +1095,31 @@ const updatePayoutDetails = async (req, res) => {
 
   // Create Admin Notification
   try {
-      const { admin_notifications, Users } = require("../models");
-      const user = await Users.findByPk(userId);
-      const adminNotification = await admin_notifications.create({
-          title: "Pending Instructor Application",
-          message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
-          is_read: false,
-          userId: userId,
-          courseId: null
-      });
+    const { admin_notifications, Users } = require("../models");
+    const user = await Users.findByPk(userId);
+    const adminNotification = await admin_notifications.create({
+      title: "Pending Instructor Application",
+      message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
+      is_read: false,
+      userId: userId,
+      courseId: null
+    });
 
-      // Populated emit payload
-      const populatedNotification = await admin_notifications.findOne({
-          where: { id: adminNotification.id },
-          include: [
-              {
-                  model: Users,
-                  as: "user",
-                  attributes: { exclude: ["password"] }
-              }
-          ]
-      });
-      const { sendAdminNotification } = require("../utils/socket");
-      sendAdminNotification(populatedNotification);
+    // Populated emit payload
+    const populatedNotification = await admin_notifications.findOne({
+      where: { id: adminNotification.id },
+      include: [
+        {
+          model: Users,
+          as: "user",
+          attributes: { exclude: ["password"] }
+        }
+      ]
+    });
+    const { sendAdminNotification } = require("../utils/socket");
+    sendAdminNotification(populatedNotification);
   } catch (notifErr) {
-      console.error("Failed to create/send admin notification for instructor application:", notifErr.message);
+    console.error("Failed to create/send admin notification for instructor application:", notifErr.message);
   }
 
   // Return success response to the client
@@ -1163,7 +1172,7 @@ const getTeacherProfile = async (req, res) => {
 
   // Initialize aggregates
   let totalStudents = 0;
-  let totalCourses = teacherCourses.length;
+  let totalCourses = teacherCourses.filter(c => (c.status || "").toLowerCase() !== 'draft').length;
   let totalCertificates = 0;
   let avgRating = 0.00;
 
