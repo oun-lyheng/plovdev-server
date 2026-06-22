@@ -1248,6 +1248,7 @@ const updateQaReply = async (req, res) => {
       return res.status(403).json({ message: "You are not authorized to edit this reply!" });
     }
 
+    reply.body = text;
     reply.text = text;
     await reply.save();
 
@@ -1255,12 +1256,14 @@ const updateQaReply = async (req, res) => {
       req.io.to(`thread-${reply.postId}`).emit('reply-updated', { 
         replyId, 
         postId: reply.postId, 
-        text: reply.text 
+        text: reply.text,
+        body: reply.body
       });
       req.io.to(`thread-${reply.postId}`).emit('update-reply', { 
         replyId, 
         postId: reply.postId, 
-        text: reply.text 
+        text: reply.text,
+        body: reply.body
       });
     }
 
