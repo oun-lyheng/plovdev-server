@@ -16,6 +16,10 @@ const {
   getLessonQaPosts,
   createQaPost,
   createQaReply,
+  deleteQaReply,
+  updateQaReply,
+  updateQaPost,
+  deleteQuestionThread,
   createCourseAsync,
 } = require("../controller/Course.controller");
 
@@ -36,6 +40,12 @@ router.get('/courses/:courseId/content',  /* #swagger.tags = ['Course'] */  auth
 router.get('/lessons/:lessonId/qa', /* #swagger.tags = ['Q&A'] */ authenticateToken, getLessonQaPosts);
 router.post('/lessons/:lessonId/qa', /* #swagger.tags = ['Q&A'] */ authenticateToken, createQaPost);
 router.post('/qa/:postId/replies', /* #swagger.tags = ['Q&A'] */ authenticateToken, createQaReply);
+router.delete('/qa/:postId/replies/:replyId', /* #swagger.tags = ['Q&A'] */ authenticateToken, deleteQaReply);
+router.delete('/qa/replies/:replyId', /* #swagger.tags = ['Q&A'] */ authenticateToken, deleteQaReply);
+router.put('/qa/:postId/replies/:replyId', /* #swagger.tags = ['Q&A'] */ authenticateToken, updateQaReply);
+router.put('/qa/replies/:replyId', /* #swagger.tags = ['Q&A'] */ authenticateToken, updateQaReply);
+router.put('/qa/:postId', /* #swagger.tags = ['Q&A'] */ authenticateToken, updateQaPost);
+router.delete('/qa/:postId', /* #swagger.tags = ['Q&A'] */ authenticateToken, deleteQuestionThread);
 
 // TEACHER
 // Async bundle endpoint MUST be registered before /:courseId to prevent route matching issues

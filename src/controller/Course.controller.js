@@ -1186,6 +1186,180 @@ const createQaReply = async (req, res) => {
   }
 };
 
+// DELETE A Q&A REPLY
+const deleteQaReply = async (req, res) => {
+  try {
+    const { replyId, postId } = req.params;
+    const userId = req.user.id;
+    const userRole = req.user.role;
+
+    const reply = await QaReply.findByPk(replyId);
+    if (!reply) {
+      return res.status(404).json({ message: "Reply not found!" });
+    }
+
+    const actualPostId = reply.postId || postId;
+
+    // Check if the user is the creator of the parent thread/post (owner of the chat room)
+    const post = await QaPost.findByPk(actualPostId);
+    const isThreadCreator = post && String(post.userId) === String(userId);
+
+    // Teachers/Instructors/Admins can delete anything.
+    // Students can delete if they sent the reply OR if they are the creator of the thread.
+    if (userRole !== "teacher" && userRole !== "admin" && userRole !== "instructor" && 
+        String(reply.userId) !== String(userId) && !isThreadCreator) {
+      return res.status(403).json({ message: "You are not authorized to delete this reply!" });
+    }
+
+    await reply.destroy();
+
+    if (req.io && actualPostId) {
+      req.io.to(`thread-${actualPostId}`).emit('reply-deleted', { replyId, postId: actualPostId });
+      req.io.to(`thread-${actualPostId}`).emit('delete-reply', { replyId, postId: actualPostId });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Reply deleted successfully.'
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// UPDATE A Q&A REPLY (EDIT)
+const updateQaReply = async (req, res) => {
+  try {
+    const { replyId } = req.params;
+    const { text } = req.body;
+    const userId = req.user.id;
+
+    if (!text || text.trim() === "") {
+      return res.status(400).json({ message: "Text content cannot be empty!" });
+    }
+
+    const reply = await QaReply.findByPk(replyId);
+    if (!reply) {
+      return res.status(404).json({ message: "Reply not found!" });
+    }
+
+    // Only the creator of the reply is authorized to edit it
+    if (String(reply.userId) !== String(userId)) {
+      return res.status(403).json({ message: "You are not authorized to edit this reply!" });
+    }
+
+    reply.body = text;
+    reply.text = text;
+    await reply.save();
+
+    if (req.io && reply.postId) {
+      req.io.to(`thread-${reply.postId}`).emit('reply-updated', { 
+        replyId, 
+        postId: reply.postId, 
+        text: reply.text,
+        body: reply.body
+      });
+      req.io.to(`thread-${reply.postId}`).emit('update-reply', { 
+        replyId, 
+        postId: reply.postId, 
+        text: reply.text,
+        body: reply.body
+      });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Reply updated successfully.',
+      data: reply
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// UPDATE A Q&A POST (EDIT MAIN QUESTION)
+const updateQaPost = async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const { body } = req.body;
+    const userId = req.user.id;
+
+    if (!body || body.trim() === "") {
+      return res.status(400).json({ message: "Question content cannot be empty!" });
+    }
+
+    const post = await QaPost.findByPk(postId);
+    if (!post) {
+      return res.status(404).json({ message: "Question not found!" });
+    }
+
+    // Only the creator of the question is authorized to edit it
+    if (String(post.userId) !== String(userId)) {
+      return res.status(403).json({ message: "You are not authorized to edit this question!" });
+    }
+
+    post.body = body;
+    await post.save();
+
+    if (req.io) {
+      req.io.to(`thread-${postId}`).emit('thread-updated', { 
+        postId, 
+        body: post.body 
+      });
+      req.io.to(`thread-${postId}`).emit('update-thread', { 
+        postId, 
+        body: post.body 
+      });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Question updated successfully.',
+      data: post
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// DELETE A Q&A POST/THREAD
+const deleteQuestionThread = async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const userId = req.user.id;
+    const userRole = req.user.role;
+
+    const post = await QaPost.findByPk(postId);
+    if (!post) {
+      return res.status(404).json({ message: "Question not found!" });
+    }
+
+    // Teachers/Instructors/Admins can delete any thread.
+    // Students can delete the thread if they are the creator.
+    if (userRole !== "teacher" && userRole !== "admin" && userRole !== "instructor" && String(post.userId) !== String(userId)) {
+      return res.status(403).json({ message: "You are not authorized to delete this discussion!" });
+    }
+
+    // Delete all replies first
+    await QaReply.destroy({ where: { postId } });
+
+    // Delete the post
+    await post.destroy();
+
+    if (req.io) {
+      req.io.to(`thread-${postId}`).emit('thread-deleted', { postId });
+      req.io.to(`thread-${postId}`).emit('post-deleted', { postId });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Discussion deleted successfully.'
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
 // ─────────────────────────────────────────────────────────────────────────────
 // ASYNC COURSE CREATION (background file uploads)
 // POST /api/v1/courses/async-create
@@ -1369,6 +1543,10 @@ module.exports = {
   getLessonQaPosts,
   createQaPost,
   createQaReply,
+  deleteQaReply,
+  updateQaReply,
+  updateQaPost,
+  deleteQuestionThread,
   createCourseAsync,
 };
 
