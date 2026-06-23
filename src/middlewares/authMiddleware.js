@@ -103,7 +103,7 @@ const isInstructor = async (req, res, next) => {
     }
     const { user_profiles } = require("../models");
     const profile = await user_profiles.findOne({ where: { userId: req.user.id } });
-    if (!profile || (!profile.is_verified && !profile.accountNumber)) {
+    if (!profile || !profile.is_verified) {
       return res.status(403).json({ message: "Access denied! Instructor verification required." });
     }
     next();

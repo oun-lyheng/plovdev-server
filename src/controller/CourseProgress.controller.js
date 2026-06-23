@@ -125,6 +125,21 @@ const toggleLessonProgress = async (req, res) => {
           certificate = existingCert;
         }
       }
+    } else {
+      // Course does not have a final quiz — issue certificate immediately upon course completion
+      const existingCert = await Certificate.findOne({
+        where: { userId, courseId }
+      });
+      if (!existingCert) {
+        certificate = await Certificate.create({
+          verification_id: uuidv4(),
+          issued_at: new Date(),
+          userId,
+          courseId
+        });
+      } else {
+        certificate = existingCert;
+      }
     }
   }
 

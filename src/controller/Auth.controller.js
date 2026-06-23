@@ -636,6 +636,7 @@ const withdraw = async (req, res) => {
   try {
     const userId = req.user.id;
     const { password, reason, feedback } = req.body;
+    const deletionTasks = [];
 
     const user = await Users.findByPk(userId);
     if (!user) {
@@ -709,17 +710,14 @@ const withdraw = async (req, res) => {
                 await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
               }
 
-              // Asynchronously clean up B2/Cloudinary video files
+              // Collect B2/Cloudinary video files for cleanup after commit
               for (const lesson of lessons) {
                 if (lesson.videoPublicId) {
-                  const videoUrl = lesson.videoUrl;
-                  const videoPublicId = lesson.videoPublicId;
-                  setImmediate(async () => {
-                    try {
-                      await deleteVideoAsset(videoUrl, videoPublicId);
-                    } catch (err) {
-                      console.error(`[Cleanup] B2/Cloudinary video delete failed for lesson ${lesson.id}:`, err.message);
-                    }
+                  deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId,
+                    lessonId: lesson.id
                   });
                 }
               }
@@ -747,15 +745,11 @@ const withdraw = async (req, res) => {
           if (db.Certificate) await db.Certificate.destroy({ where: { courseId: course.id }, transaction: t });
           if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: course.id }, transaction: t });
 
-          // Asynchronously delete thumbnail
+          // Collect thumbnail for cleanup after commit
           if (course.thumbnailPublicId) {
-            const thumbId = course.thumbnailPublicId;
-            setImmediate(async () => {
-              try {
-                await cloudinary.uploader.destroy(thumbId);
-              } catch (err) {
-                console.error("[Cleanup] Cloudinary thumbnail delete failed:", err.message);
-              }
+            deletionTasks.push({
+              type: 'thumbnail',
+              publicId: course.thumbnailPublicId
             });
           }
 
@@ -781,6 +775,22 @@ const withdraw = async (req, res) => {
       if (db.TeacherPayout) await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
 
       await db.Users.destroy({ where: { id: userId }, transaction: t });
+
+      t.afterCommit(() => {
+        deletionTasks.forEach(task => {
+          setImmediate(async () => {
+            try {
+              if (task.type === 'video') {
+                await deleteVideoAsset(task.url, task.publicId);
+              } else if (task.type === 'thumbnail') {
+                await cloudinary.uploader.destroy(task.publicId);
+              }
+            } catch (err) {
+              console.error(`[Cleanup] Withdraw: Failed to delete asset:`, err.message);
+            }
+          });
+        });
+      });
     });
 
     res.clearCookie("refreshToken", {

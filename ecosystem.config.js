@@ -17,7 +17,7 @@ module.exports = {
       // Do NOT put secrets here; this file is committed to Git.
       env_production: {
         NODE_ENV: 'production',
-        PORT: 5001,
+        PORT: 5000,
       },
 
       // Log configuration

@@ -1139,8 +1139,7 @@ const updatePayoutDetails = async (req, res) => {
     accountName,
     accountNumber,
     khqr_url: khqrUrl,
-    khqr_publicId: khqrPublicId,
-    is_verified: true
+    khqr_publicId: khqrPublicId
   });
 
   // Create Admin Notification

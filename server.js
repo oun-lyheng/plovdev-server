@@ -14,6 +14,11 @@ const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
 const app = express()
+const helmet = require('helmet')
+
+app.use(helmet({
+  contentSecurityPolicy: false
+}))
 
 const server = http.createServer(app);
 const io = initSocket(server);

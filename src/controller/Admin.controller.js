@@ -545,8 +545,12 @@ const getAdminCourses = async (req, res) => {
     }
 
     if (categoryId) {
+        const parsedId = parseInt(categoryId);
+        if (isNaN(parsedId)) {
+            throw new AppError('Invalid category ID', 400);
+        }
         whereClause.id = {
-            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parseInt(categoryId)})`)
+            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parsedId})`)
         };
     }
 
@@ -1416,40 +1420,34 @@ const purgeCourse = async (req, res) => {
     const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
     const cloudinary = require("../config/cloudinary");
 
-    // 1. Delete all sections and lessons assets asynchronously
+    const deletionTasks = [];
+
+    // 1. Gather all sections and lessons assets
     const allSections = await sections.findAll({ where: { courseId: id } });
-    for (let section of allSections) {
-        const allLessons = await lessons.findAll({ where: { sectionId: section.id } });
+    const sectionIds = allSections.map(s => s.id);
+    if (sectionIds.length > 0) {
+        const allLessons = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } } });
         for (let lesson of allLessons) {
             if (lesson.videoPublicId) {
-                const videoUrl = lesson.videoUrl;
-                const videoPublicId = lesson.videoPublicId;
-                setImmediate(async () => {
-                    try {
-                        await deleteVideoAsset(videoUrl, videoPublicId);
-                    } catch (err) {
-                        console.error("[Cleanup] Purge: Failed to delete lesson video:", err.message);
-                    }
+                deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId
                 });
             }
         }
     }
 
-    // 2. Delete thumbnail asynchronously
+    // 2. Gather thumbnail asset
     if (course.thumbnailPublicId) {
-        const thumbnailPublicId = course.thumbnailPublicId;
-        setImmediate(async () => {
-            try {
-                await cloudinary.uploader.destroy(thumbnailPublicId);
-            } catch (err) {
-                console.error("[Cleanup] Purge: Failed to delete thumbnail:", err.message);
-            }
+        deletionTasks.push({
+            type: 'thumbnail',
+            publicId: course.thumbnailPublicId
         });
     }
 
     // 3. Database purge in a transaction
     await sequelize.transaction(async (t) => {
-        const sectionIds = allSections.map(s => s.id);
         if (sectionIds.length > 0) {
             const lessonsInSections = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
             const lessonIds = lessonsInSections.map(l => l.id);
@@ -1484,6 +1482,22 @@ const purgeCourse = async (req, res) => {
         if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: id }, transaction: t });
 
         await course.destroy({ transaction: t });
+
+        t.afterCommit(() => {
+            deletionTasks.forEach(task => {
+                setImmediate(async () => {
+                    try {
+                        if (task.type === 'video') {
+                            await deleteVideoAsset(task.url, task.publicId);
+                        } else if (task.type === 'thumbnail') {
+                            await cloudinary.uploader.destroy(task.publicId);
+                        }
+                    } catch (err) {
+                        console.error(`[Cleanup] Purge: Failed to delete asset:`, err.message);
+                    }
+                });
+            });
+        });
     });
 
     res.status(200).json({
