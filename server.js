@@ -9,6 +9,7 @@ const cron = require('node-cron');
 const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
+const { startPayoutCron, runPayoutsCalculationJob } = require('./src/utils/payoutCron');
 const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
@@ -192,21 +193,25 @@ app.get("/" , (req , res) => {
 
 // CLEAUP EXPIRED TOKENS EVERY AT MIDNIGHT
 // THIS ONE IS IS USE FOR TO DELETE THE TOKEN THAT HAS BEEN EXPIRED
-cron.schedule('0 0 * * *', async () => {
-  try {
-    const deleted = await refreshTokens.destroy({
-      where: {
-        [Op.or]: [
-          { expireAt: { [Op.lt]: new Date() } }, // expired
-          { is_revoked: true }                    // revoked but not expired yet
-        ]
-      }
-    });
-    console.log(`Cleaned up ${deleted} tokens`);
-  } catch (error) {
-    console.error('Cleanup failed:', error.message);
-  }
-});
+const isFirstInstance = process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
+
+if (isFirstInstance) {
+  cron.schedule('0 0 * * *', async () => {
+    try {
+      const deleted = await refreshTokens.destroy({
+        where: {
+          [Op.or]: [
+            { expireAt: { [Op.lt]: new Date() } }, // expired
+            { is_revoked: true }                    // revoked but not expired yet
+          ]
+        }
+      });
+      console.log(`Cleaned up ${deleted} tokens`);
+    } catch (error) {
+      console.error('Cleanup failed:', error.message);
+    }
+  });
+}
 
 
 //  GLOBAL ERROR HANDLING MIDDLEWARE 
@@ -247,8 +252,14 @@ const syncCourseStudentCounts = async () => {
   }
 };
 
-// Synchronize course student counts on startup
-syncCourseStudentCounts();
+// Start background monthly payout scheduler and run on startup for instant updates
+if (isFirstInstance) {
+  startPayoutCron();
+  runPayoutsCalculationJob();
+  syncCourseStudentCounts();
+} else {
+  console.log(`[Startup] Skipping background crons, startup payout calculation, and student count sync on PM2 instance ${process.env.NODE_APP_INSTANCE}`);
+}
 
 server.listen(port, () => {
   console.log(`Running on port: ${port}`)

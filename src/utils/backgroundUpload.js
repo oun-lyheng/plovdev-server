@@ -89,7 +89,7 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
       await updateJob("processing", progressBefore, stepLabel);
 
       try {
-        const result = await uploadVideoToCloudinary(task.buffer, {
+        const result = await uploadVideoToCloudinary(task.filePath, {
           folder: "plovdev/videos",
           resource_type: "video",
           transformation: [
@@ -117,6 +117,20 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
         await updateJob("processing", Math.min(progressAfter, 95), `Video uploaded: "${task.title}"`);
       } catch (videoErr) {
         console.error(`[BackgroundUpload] Video upload failed for lesson ${task.lessonId}:`, videoErr.message);
+
+        // Clean up remaining un-uploaded video files from local disk to prevent leaks
+        const fs = require("fs");
+        for (let j = i; j < videoTasks.length; j++) {
+          const remainingTask = videoTasks[j];
+          if (remainingTask.filePath && fs.existsSync(remainingTask.filePath)) {
+            try {
+              fs.unlinkSync(remainingTask.filePath);
+              console.log(`[BackgroundUpload] Cleaned up aborted temp video file: ${remainingTask.filePath}`);
+            } catch (unlinkErr) {
+              console.error(`[BackgroundUpload] Failed to delete aborted temp video file ${remainingTask.filePath}:`, unlinkErr.message);
+            }
+          }
+        }
 
         // ── ROLLBACK: Delete thumbnail from Cloudinary if it was uploaded ───
         if (uploadedThumbnailPublicId) {

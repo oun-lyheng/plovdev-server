@@ -24,7 +24,7 @@ const authenticateToken = async (req, res, next) => {
     }
 
     const user = await Users.findByPk(decoded.id, {
-      attributes: ["id", "is_active", "is_blocked", "role", "fullName", "userName"],
+      attributes: ["id", "is_active", "is_blocked", "role", "fullName", "userName", "password_changed_at"],
     });
 
     if (!user) {

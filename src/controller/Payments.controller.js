@@ -136,17 +136,19 @@ const createPayment = async (req, res) => {
                             }, { transaction });
 
                             // Send email receipt to student
-                            if (user && user.email) {
-                                try {
-                                    await sendEmail(
-                                        user.email,
-                                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                        getStudentPurchaseReceiptEmail(user.fullName, payment, courseRecord)
-                                    );
-                                } catch (emailErr) {
-                                    console.error("Failed to send student receipt email:", emailErr.message);
+                            transaction.afterCommit(async () => {
+                                if (user && user.email) {
+                                    try {
+                                        await sendEmail(
+                                            user.email,
+                                            `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                            getStudentPurchaseReceiptEmail(user.fullName, payment, courseRecord)
+                                        );
+                                    } catch (emailErr) {
+                                        console.error("Failed to send student receipt email:", emailErr.message);
+                                    }
                                 }
-                            }
+                            });
                         });
 
                         return res.status(200).json({
@@ -410,17 +412,19 @@ const  checkoutTransactions = async (req, res) => {
                                     courseId: finalCourseId
                                 }, { transaction });
 
-                                if (user && user.email) {
-                                    try {
-                                        await sendEmail(
-                                            user.email,
-                                            `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                            getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                                        );
-                                    } catch (emailErr) {
-                                        console.error("Failed to send student receipt email:", emailErr.message);
+                                transaction.afterCommit(async () => {
+                                    if (user && user.email) {
+                                        try {
+                                            await sendEmail(
+                                                user.email,
+                                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                            );
+                                        } catch (emailErr) {
+                                            console.error("Failed to send student receipt email:", emailErr.message);
+                                        }
                                     }
-                                }
+                                });
                             }
                         } else {
                             payment = existingPayment;
@@ -489,17 +493,19 @@ const  checkoutTransactions = async (req, res) => {
                                 courseId: payment.courseId
                             }, { transaction });
 
-                            if (user && user.email) {
-                                try {
-                                    await sendEmail(
-                                        user.email,
-                                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                        getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                                    );
-                                } catch (emailErr) {
-                                    console.error("Failed to send student receipt email:", emailErr.message);
+                            transaction.afterCommit(async () => {
+                                if (user && user.email) {
+                                    try {
+                                        await sendEmail(
+                                            user.email,
+                                            `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                            getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                        );
+                                    } catch (emailErr) {
+                                        console.error("Failed to send student receipt email:", emailErr.message);
+                                    }
                                 }
-                            }
+                            });
                         }
                     });
                 }
@@ -650,17 +656,19 @@ const  checkoutTransactions = async (req, res) => {
                     notificationId = notification.id;
 
                     // Send email receipt to student
-                    if (user && user.email) {
-                        try {
-                            await sendEmail(
-                                user.email,
-                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                            );
-                        } catch (emailErr) {
-                            console.error("Failed to send student receipt email:", emailErr.message);
+                    transaction.afterCommit(async () => {
+                        if (user && user.email) {
+                            try {
+                                await sendEmail(
+                                    user.email,
+                                    `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                    getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                );
+                            } catch (emailErr) {
+                                console.error("Failed to send student receipt email:", emailErr.message);
+                            }
                         }
-                    }
+                    });
                 });
 
                 if (notificationId) {
@@ -834,17 +842,19 @@ const handlePaymentWebhook = async (req, res) => {
                     notificationId = notification.id;
 
                     // Send email receipt to student
-                    if (user && user.email) {
-                        try {
-                            await sendEmail(
-                                user.email,
-                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                            );
-                        } catch (emailErr) {
-                            console.error("Failed to send student receipt email:", emailErr.message);
+                    transaction.afterCommit(async () => {
+                        if (user && user.email) {
+                            try {
+                                await sendEmail(
+                                    user.email,
+                                    `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                    getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                );
+                            } catch (emailErr) {
+                                console.error("Failed to send student receipt email:", emailErr.message);
+                            }
                         }
-                    }
+                    });
                 });
 
                 if (notificationId) {

@@ -1467,7 +1467,7 @@ const createCourseAsync = async (req, res) => {
           if (videoFile) {
             videoTasks.push({
               lessonId: lesson.id,
-              buffer: videoFile.buffer,
+              filePath: videoFile.path,
               title: lesson.title,
               duration_secs: lessMeta.duration_secs ? parseInt(lessMeta.duration_secs) : 0,
             });

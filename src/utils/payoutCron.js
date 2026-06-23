@@ -172,6 +172,11 @@ const runPayoutsCalculationJob = async () => {
  * Runs on the 1st of every month at 00:00 (midnight).
  */
 const startPayoutCron = () => {
+    const isFirstInstance = process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
+    if (!isFirstInstance) {
+        console.log(`[PayoutCron] Skipping payout cron registration on PM2 instance ${process.env.NODE_APP_INSTANCE}`);
+        return;
+    }
     cron.schedule('0 0 1 * *', async () => {
         await runPayoutsCalculationJob();
     });
