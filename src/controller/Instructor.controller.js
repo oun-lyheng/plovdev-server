@@ -1147,8 +1147,8 @@ const updatePayoutDetails = async (req, res) => {
     const { admin_notifications, Users } = require("../models");
     const user = await Users.findByPk(userId);
     const adminNotification = await admin_notifications.create({
-      title: "Pending Instructor Application",
-      message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
+      title: "Payout Details Updated",
+      message: `${user?.fullName || "An instructor"} has updated their payout details.`,
       is_read: false,
       userId: userId,
       courseId: null

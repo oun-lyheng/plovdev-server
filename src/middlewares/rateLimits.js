@@ -42,8 +42,18 @@ const otpVerificationLimiter = rateLimit({
   }
 });
 
+const webhookLimiter = rateLimit({
+  windowMs: 1 * 60 * 1000, // 1 minute
+  max: 60, // max 60 attempts
+  store: rateLimitStore,
+  message: {
+    message: "Too many requests. Please try again after 1 minute"
+  }
+});
+
 module.exports = {
   loginLimiter,
   authLimiter,
-  otpVerificationLimiter
+  otpVerificationLimiter,
+  webhookLimiter
 };

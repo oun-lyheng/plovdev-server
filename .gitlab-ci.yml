@@ -27,13 +27,15 @@ stages:
 .on-ec2: &on-ec2
   tags:
     - production   # Matches the tag of your EC2 runner
-  only:
-    - main         # Deploy only on main branch pushes
 
 # ── BUILD ─────────────────────────────────────────────────────────────────────
 build:
   stage: build
   <<: *on-ec2
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop"
+    - if: $CI_COMMIT_BRANCH == "main"
   script:
     - echo " Installing all dependencies for testing..."
     - npm ci
@@ -46,6 +48,10 @@ build:
 test:
   stage: test
   <<: *on-ec2
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == "develop"
+    - if: $CI_COMMIT_BRANCH == "main"
   script:
     - echo " Running tests..."
     - npm test
@@ -55,6 +61,8 @@ test:
 deploy:
   stage: deploy
   <<: *on-ec2
+  rules:
+    - if: $CI_COMMIT_BRANCH == "main"
   script:
     - echo "🚀 Deploying to target directory..."
     # Copy files to the target folder as the ubuntu user

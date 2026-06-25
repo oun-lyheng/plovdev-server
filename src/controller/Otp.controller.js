@@ -4,6 +4,7 @@ const { generateOtp } = require("../utils/generateForUser");
 const sendEmail = require("../utils/sendEmail");
 const { getVerificationEmail } = require("../utils/emailTemplates");
 const crypto = require("crypto");
+const { REFRESH_TOKEN_MS } = require("../config/tokenConfig");
 
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
@@ -56,7 +57,7 @@ const verifyOtp = async (req, res) => {
 
     await refreshTokens.create({
       token: hashedRefreshToken,
-      expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+      expireAt: new Date(Date.now() + REFRESH_TOKEN_MS),
       userId: user.id,
     });
 
@@ -69,7 +70,7 @@ const verifyOtp = async (req, res) => {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: REFRESH_TOKEN_MS,
     });
 
     res.json({

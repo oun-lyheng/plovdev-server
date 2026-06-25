@@ -102,19 +102,37 @@ const getDashboardStats = async (req, res) => {
         });
     }
 
-    const allApprovedPayments = await payments.findAll({
-        where: { status: 'APPROVED' },
-        attributes: ['amount', 'createdAt', 'paid_at']
+    const startDate = new Date(last6Months[0].year, last6Months[0].monthNum - 1, 1);
+
+    const monthlyStats = await payments.findAll({
+        where: {
+            status: 'APPROVED',
+            [Op.or]: [
+                { paid_at: { [Op.gte]: startDate } },
+                {
+                    paid_at: null,
+                    createdAt: { [Op.gte]: startDate }
+                }
+            ]
+        },
+        attributes: [
+            [sequelize.literal('COALESCE(EXTRACT(YEAR FROM COALESCE("paid_at", "createdAt")), 0)'), 'year'],
+            [sequelize.literal('COALESCE(EXTRACT(MONTH FROM COALESCE("paid_at", "createdAt")), 0)'), 'month'],
+            [sequelize.fn('SUM', sequelize.col('amount')), 'total']
+        ],
+        group: [
+            sequelize.literal('COALESCE(EXTRACT(YEAR FROM COALESCE("paid_at", "createdAt")), 0)'),
+            sequelize.literal('COALESCE(EXTRACT(MONTH FROM COALESCE("paid_at", "createdAt")), 0)')
+        ],
+        raw: true
     });
 
-    allApprovedPayments.forEach(payment => {
-        const paymentDate = new Date(payment.paid_at || payment.createdAt);
-        const pYear = paymentDate.getFullYear();
-        const pMonth = paymentDate.getMonth() + 1; // 1-indexed
-        
+    monthlyStats.forEach(stat => {
+        const pYear = parseInt(stat.year, 10);
+        const pMonth = parseInt(stat.month, 10);
         const target = last6Months.find(m => m.year === pYear && m.monthNum === pMonth);
         if (target) {
-            target.val += parseFloat(payment.amount);
+            target.val = parseFloat(stat.total || 0);
         }
     });
 
@@ -282,6 +300,9 @@ const getAdminUsers = async (req, res) => {
     const { page = 1, limit = 10, search, role, status } = req.query;
     const offset = (page - 1) * limit;
 
+    // Fetch online users list once asynchronously
+    const onlineUserIds = await getOnlineUsers();
+
     // 1. Calculate stats for the top cards
     const totalUsers = await Users.count();
     const totalInstructors = await Users.count({
@@ -326,11 +347,9 @@ const getAdminUsers = async (req, res) => {
 
     if (status) {
         if (status === 'active') {
-            const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
             idConditions.push({ [Op.in]: onlineUserIds.length > 0 ? onlineUserIds : [''] });
         } else if (status === 'inactive') {
-            const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
             if (onlineUserIds.length > 0) {
                 idConditions.push({ [Op.notIn]: onlineUserIds });
@@ -417,7 +436,7 @@ const getAdminUsers = async (req, res) => {
             role: userRole,
             is_active: u.is_active,
             is_blocked: u.is_blocked,
-            is_online: isUserOnline(u.id),
+            is_online: onlineUserIds.includes(u.id),
             createdAt: u.createdAt,
             // Pass payout details for the admin verification display
             payoutAccount: u.userProfile?.payoutAccount || null,

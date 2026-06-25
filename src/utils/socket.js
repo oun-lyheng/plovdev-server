@@ -31,6 +31,17 @@ if (process.env.REDIS_URL) {
   }
 }
 
+const serverKey = `server_online_users:${process.env.NODE_APP_INSTANCE || 'default'}`;
+
+// Clear any stale local keys on startup for this instance
+if (pubClient) {
+  pubClient.del(serverKey).then(() => {
+    console.log(`[Socket Redis] Cleared stale server key on startup: ${serverKey}`);
+  }).catch((err) => {
+    console.error(`[Socket Redis] Failed to clear stale server key on startup:`, err.message);
+  });
+}
+
 const initSocket = (server) => {
   const allowedOrigins = [
     process.env.FRONTEND_URL,
@@ -61,35 +72,6 @@ const initSocket = (server) => {
     try {
       ioInstance.adapter(createAdapter(pubClient, subClient));
       console.log("[Socket.IO] Redis adapter initialized successfully.");
-
-      // Subscribe to cross-process online status sync channel
-      subClient.subscribe("online_users_sync", (err) => {
-        if (err) {
-          console.error("[Socket] Failed to subscribe to online_users_sync channel:", err.message);
-        } else {
-          console.log("[Socket] Subscribed to online_users_sync channel.");
-        }
-      });
-
-      subClient.on("message", (channel, message) => {
-        if (channel === "online_users_sync") {
-          try {
-            const { type, userId } = JSON.parse(message);
-            if (type === "online") {
-              if (!onlineUsers.has(userId)) {
-                onlineUsers.set(userId, new Set()); // Empty set denotes online on another instance
-              }
-            } else if (type === "offline") {
-              onlineUsers.delete(userId);
-            }
-            // Broadcast user status change to admin clients on this node
-            ioInstance.to("admins").emit("user_status_change", { userId, status: type });
-          } catch (e) {
-            console.error("[Socket] Failed to parse sync message:", e.message);
-          }
-        }
-      });
-
     } catch (redisErr) {
       console.error("[Socket.IO] Failed to initialize Redis adapter:", redisErr.message);
     }
@@ -123,35 +105,36 @@ const initSocket = (server) => {
     const isFirstConnectionLocally = !onlineUsers.has(userId);
     if (isFirstConnectionLocally) {
       onlineUsers.set(userId, new Set());
-    }
-    
-    const localSockets = onlineUsers.get(userId);
-    const wasOfflineClusterWide = localSockets.size === 0 && isFirstConnectionLocally;
-    localSockets.add(socket.id);
-
-    if (pubClient) {
-      // Use Redis Hash to track connection counts cluster-wide
-      pubClient.hincrby("user_connections", String(userId), 1).then((count) => {
-        if (count === 1) {
-          pubClient.publish("online_users_sync", JSON.stringify({ type: "online", userId }));
-        }
-      }).catch((err) => {
-        console.error("[Socket] Redis connection hincrby failed:", err.message);
-      });
-    } else {
-      if (wasOfflineClusterWide) {
+      
+      if (pubClient) {
+        isUserOnline(userId).then((wasOnline) => {
+          pubClient.sadd(serverKey, userId).catch(err => console.error("[Socket Redis] SADD failed:", err.message));
+          if (!wasOnline) {
+            console.log(`User ${userId} is now online. Broadcasting user_status_change.`);
+            ioInstance.to("admins").emit("user_status_change", { userId, status: "online" });
+          }
+        }).catch(err => {
+          console.error("[Socket] Failed to check user online status:", err.message);
+          pubClient.sadd(serverKey, userId).catch(err2 => console.error("[Socket Redis] SADD failed:", err2.message));
+          ioInstance.to("admins").emit("user_status_change", { userId, status: "online" });
+        });
+      } else {
         console.log(`User ${userId} is now online. Broadcasting user_status_change.`);
         ioInstance.to("admins").emit("user_status_change", { userId, status: "online" });
       }
     }
+    onlineUsers.get(userId).add(socket.id);
 
     // If the connected user is an admin, join the admins room and send the current online users list
     if (socket.userRole === "admin") {
       console.log(`Admin user ${userId} joined room "admins"`);
       socket.join("admins");
-      const currentList = Array.from(onlineUsers.keys()).map(Number);
-      console.log(`Sending online users list to admin:`, currentList);
-      socket.emit("online_users_list", currentList);
+      getOnlineUsers().then(currentList => {
+        console.log(`Sending online users list to admin:`, currentList);
+        socket.emit("online_users_list", currentList);
+      }).catch(err => {
+        console.error("Failed to fetch online users for admin socket connection:", err.message);
+      });
     }
 
     socket.on("disconnect", () => {
@@ -159,20 +142,25 @@ const initSocket = (server) => {
       const userSockets = onlineUsers.get(userId);
       if (userSockets) {
         userSockets.delete(socket.id);
-        const hasNoLocalSockets = userSockets.size === 0;
-
-        if (pubClient) {
-          pubClient.hincrby("user_connections", String(userId), -1).then((count) => {
-            if (count <= 0) {
-              pubClient.hdel("user_connections", String(userId));
-              pubClient.publish("online_users_sync", JSON.stringify({ type: "offline", userId }));
-            }
-          }).catch((err) => {
-            console.error("[Socket] Redis disconnect hincrby failed:", err.message);
-          });
-        } else {
-          if (hasNoLocalSockets) {
-            onlineUsers.delete(userId);
+        if (userSockets.size === 0) {
+          onlineUsers.delete(userId);
+          
+          if (pubClient) {
+            pubClient.srem(serverKey, userId).then(() => {
+              isUserOnline(userId).then((stillOnline) => {
+                if (!stillOnline) {
+                  console.log(`User ${userId} went offline. Broadcasting user_status_change.`);
+                  ioInstance.to("admins").emit("user_status_change", { userId, status: "offline" });
+                }
+              }).catch(err => {
+                console.error("[Socket] Failed to check user offline status:", err.message);
+                ioInstance.to("admins").emit("user_status_change", { userId, status: "offline" });
+              });
+            }).catch(err => {
+              console.error("[Socket Redis] SREM failed:", err.message);
+              ioInstance.to("admins").emit("user_status_change", { userId, status: "offline" });
+            });
+          } else {
             console.log(`User ${userId} went offline. Broadcasting user_status_change.`);
             ioInstance.to("admins").emit("user_status_change", { userId, status: "offline" });
           }
@@ -184,11 +172,35 @@ const initSocket = (server) => {
   return ioInstance;
 };
 
-const getOnlineUsers = () => {
+const getOnlineUsers = async () => {
+  if (pubClient) {
+    try {
+      const keys = await pubClient.keys("server_online_users:*");
+      if (keys.length > 0) {
+        const union = await pubClient.sunion(...keys);
+        return union.map(Number);
+      }
+      return [];
+    } catch (err) {
+      console.error("[Socket Redis] SUNION failed, falling back to local Map:", err.message);
+    }
+  }
   return Array.from(onlineUsers.keys()).map(Number);
 };
 
-const isUserOnline = (userId) => {
+const isUserOnline = async (userId) => {
+  if (pubClient) {
+    try {
+      const keys = await pubClient.keys("server_online_users:*");
+      for (const key of keys) {
+        const isMember = await pubClient.sismember(key, Number(userId));
+        if (isMember) return true;
+      }
+      return false;
+    } catch (err) {
+      console.error("[Socket Redis] SISMEMBER failed, falling back to local Map:", err.message);
+    }
+  }
   return onlineUsers.has(Number(userId));
 };
 
@@ -197,6 +209,28 @@ const sendAdminNotification = (notification) => {
     ioInstance.to("admins").emit("new_admin_notification", notification);
   }
 };
+
+// Graceful cleanup of this process's online user key on shutdown
+const cleanupRedisServerKey = async () => {
+  if (pubClient) {
+    try {
+      await pubClient.del(serverKey);
+      console.log(`[Socket Redis] Cleaned up server key on shutdown: ${serverKey}`);
+    } catch (err) {
+      console.error(`[Socket Redis] Failed to delete server key: ${err.message}`);
+    }
+  }
+};
+
+process.on("SIGINT", async () => {
+  await cleanupRedisServerKey();
+  process.exit(0);
+});
+
+process.on("SIGTERM", async () => {
+  await cleanupRedisServerKey();
+  process.exit(0);
+});
 
 module.exports = {
   initSocket,

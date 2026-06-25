@@ -1,5 +1,15 @@
 const jwt = require("jsonwebtoken");
 const { Users, enrollments } = require("../models"); // top-level import (not per-request)
+const Redis = require("ioredis");
+
+let redisClient = null;
+if (process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL);
+  } catch (err) {
+    console.error("[Auth Middleware] Redis connection failed:", err.message);
+  }
+}
 
 // ─── AUTHENTICATE TOKEN ───────────────────────────────────────────────────────
 const authenticateToken = async (req, res, next) => {
@@ -21,6 +31,18 @@ const authenticateToken = async (req, res, next) => {
     } catch {
       // Do NOT leak JWT internals (expiry reason, algorithm, etc.)
       return res.status(401).json({ message: "Invalid or expired token!" });
+    }
+
+    // Check JWT blacklist in Redis
+    if (redisClient) {
+      try {
+        const isBlacklisted = await redisClient.get(`blacklist:${token}`);
+        if (isBlacklisted) {
+          return res.status(401).json({ message: "Token is invalid or expired (logged out)!" });
+        }
+      } catch (err) {
+        console.error("[Auth Middleware] Blacklist check failed:", err.message);
+      }
     }
 
     const user = await Users.findByPk(decoded.id, {

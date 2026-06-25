@@ -5,6 +5,16 @@ const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const validator = require("validator");
 const crypto = require("crypto");
+const Redis = require("ioredis");
+
+let redisClient = null;
+if (process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL);
+  } catch (err) {
+    console.error("[Auth Controller] Redis connection failed:", err.message);
+  }
+}
 
 const { generateUsername, generateOtp } = require("../utils/generateForUser");
 const sendEmail = require("../utils/sendEmail");
@@ -19,19 +29,7 @@ const { Op } = require("sequelize");
  */
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
-/**
- * Milliseconds for the refresh token lifetime — driven entirely by the env var
- * so changing JWT_REFRESH_EXPIRES_IN is the single source of truth.
- * Supports: Xs, Xm, Xh, Xd  (e.g. "5m", "7d", "2h")
- */
-const parseRefreshMs = () => {
-  const val = process.env.JWT_REFRESH_EXPIRES_IN ?? "7d";
-  const num = parseInt(val, 10);
-  const unit = val.replace(/[0-9]/g, "").toLowerCase();
-  const multipliers = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-  return num * (multipliers[unit] ?? 86_400_000);
-};
-const REFRESH_TOKEN_MS = parseRefreshMs();
+const { REFRESH_TOKEN_MS } = require("../config/tokenConfig");
 
 /**
  * Issue a pair of signed tokens (access + refresh).
@@ -240,6 +238,29 @@ const logout = async (req, res) => {
 
     if (!deleted) {
       return res.status(404).json({ message: "Token not found or already revoked!" });
+    }
+
+    // Extract access token to blacklist it
+    let token = null;
+    const authHeader = req.headers["authorization"];
+    if (authHeader) {
+      token = authHeader.split(" ")[1];
+    } else if (req.cookies && req.cookies.accessToken) {
+      token = req.cookies.accessToken;
+    }
+
+    if (token) {
+      try {
+        const decoded = jwt.decode(token);
+        if (decoded && decoded.exp) {
+          const remainingSeconds = decoded.exp - Math.floor(Date.now() / 1000);
+          if (remainingSeconds > 0 && redisClient) {
+            await redisClient.set(`blacklist:${token}`, "1", "EX", remainingSeconds);
+          }
+        }
+      } catch (err) {
+        console.error("[Logout] Failed to blacklist token:", err.message);
+      }
     }
 
     res.clearCookie("refreshToken", {

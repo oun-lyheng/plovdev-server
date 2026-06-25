@@ -1,5 +1,5 @@
 require('dotenv').config();
-
+const logger = require('./src/utils/logger');
 const express = require('express')
 const morgan = require('morgan');
 const passport = require("passport") ;
@@ -67,7 +67,12 @@ io.on('connection', (socket) => {
   });
 });
 
-app.use(express.json({ limit: '10mb' }));
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, res, buf) => {
+    req.rawBody = buf;
+  }
+}));
 app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.use(morgan('dev'));
 app.use(passport.initialize())
@@ -251,9 +256,9 @@ const syncCourseStudentCounts = async () => {
         WHERE "enrollments"."courseId" = "courses"."id"
       );
     `);
-    console.log("Synchronized courses totalStudents counts with enrollments table.");
+    logger.info("Synchronized courses totalStudents counts with enrollments table.");
   } catch (error) {
-    console.error("Failed to synchronize course student counts:", error.message);
+    logger.error("Failed to synchronize course student counts: " + error.message);
   }
 };
 
@@ -261,11 +266,14 @@ const syncCourseStudentCounts = async () => {
 if (isFirstInstance) {
   startPayoutCron();
   runPayoutsCalculationJob();
-  syncCourseStudentCounts();
 } else {
-  console.log(`[Startup] Skipping background crons, startup payout calculation, and student count sync on PM2 instance ${process.env.NODE_APP_INSTANCE}`);
+  logger.info(`[Startup] Skipping background crons and startup payout calculation on PM2 instance ${process.env.NODE_APP_INSTANCE}`);
 }
 
-server.listen(port, () => {
-  console.log(`Running on port: ${port}`)
-})
+if (process.env.NODE_ENV !== "test") {
+  server.listen(port, () => {
+    logger.info(`Running on port: ${port}`)
+  })
+}
+
+module.exports = { app, server };
