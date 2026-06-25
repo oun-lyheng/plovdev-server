@@ -68,8 +68,28 @@ app.use(passport.initialize())
 app.use(cookieParser()); 
 const port = process.env.PORT || 3000;
 
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  process.env.NGROK_URL,
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5174',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000'
+].filter(Boolean).map(url => url.trim().replace(/\/$/, ""));
+
 app.use(cors({
-  origin: [process.env.FRONTEND_URL] ,
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const normalizedOrigin = origin.trim().replace(/\/$/, "");
+    if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev')) {
+      callback(null, true);
+    } else {
+      console.warn(`Origin blocked by CORS: ${origin}`);
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
   exposedHeaders: ['Authorization'],
