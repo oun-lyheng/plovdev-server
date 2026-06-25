@@ -9,7 +9,6 @@ const cron = require('node-cron');
 const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
-const { startPayoutCron, runPayoutsCalculationJob } = require('./src/utils/payoutCron');
 const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
@@ -228,9 +227,7 @@ const syncCourseStudentCounts = async () => {
   }
 };
 
-// Start background monthly payout scheduler and run on startup for instant updates
-startPayoutCron();
-runPayoutsCalculationJob();
+// Synchronize course student counts on startup
 syncCourseStudentCounts();
 
 server.listen(port, () => {

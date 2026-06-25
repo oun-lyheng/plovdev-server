@@ -820,15 +820,56 @@ const approvePayout = async (req, res) => {
         throw new AppError('Payout request not found', 404);
     }
 
-    if (payout.status !== 'PENDING') {
-        throw new AppError('Payout request is already processed', 400);
-    }
+    const amountPaid = req.body.amountPaid ? parseFloat(req.body.amountPaid) : null;
+    const finalPayoutAmount = (amountPaid !== null && !isNaN(amountPaid)) ? amountPaid : parseFloat(payout.netPayout);
 
     await payout.update({
         status: 'APPROVED',
         paidAt: new Date(),
-        receipt_url: receiptUrl || null
+        netPayout: finalPayoutAmount,
+        receipt_url: receiptUrl || payout.receipt_url || null
     });
+
+    // Auto-generate a new PENDING payout request for the remaining balance, if any
+    const teacherId = payout.teacherId;
+    const teacherCourses = await courses.findAll({
+        where: { teacherId },
+        attributes: ['id']
+    });
+    const courseIds = teacherCourses.map(c => c.id);
+    let totalEarned = 0;
+    if (courseIds.length > 0) {
+        const totalEarnedSum = await payments.sum('teacherPayout', {
+            where: {
+                courseId: { [Op.in]: courseIds },
+                status: 'APPROVED'
+            }
+        });
+        totalEarned = totalEarnedSum ? parseFloat(totalEarnedSum) : 0.00;
+    }
+
+    const totalApprovedPayoutsSum = await TeacherPayout.sum('netPayout', {
+        where: {
+            teacherId,
+            status: 'APPROVED'
+        }
+    });
+    const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
+    
+    const remainingBalance = Math.max(0, totalEarned - totalApprovedPayouts);
+    
+    if (remainingBalance > 0.01) {
+        const profile = await user_profiles.findOne({ where: { userId: teacherId } });
+        await TeacherPayout.create({
+            periodMonth: new Date(),
+            totalEarned: remainingBalance,
+            commissionDeducted: 0.00,
+            netPayout: remainingBalance,
+            status: 'PENDING',
+            payment_method: profile?.payoutAccount || 'ABA',
+            teacherId
+        });
+    }
 
     // Create Then Fetch Pattern
     const updatedPayout = await TeacherPayout.findOne({
@@ -842,10 +883,43 @@ const approvePayout = async (req, res) => {
 
     // Send email receipt to teacher
     if (updatedPayout && updatedPayout.teacher && updatedPayout.teacher.email) {
+        // Calculate the billing period range for this payout
+        const previousApprovedPayout = await TeacherPayout.findOne({
+            where: {
+                teacherId: updatedPayout.teacherId,
+                status: 'APPROVED',
+                id: { [Op.ne]: updatedPayout.id },
+                paidAt: { [Op.lt]: updatedPayout.paidAt || new Date() }
+            },
+            order: [['paidAt', 'DESC']]
+        });
+
+        const teacherUser = await Users.findByPk(updatedPayout.teacherId);
+        const teacherProfile = await user_profiles.findOne({ where: { userId: updatedPayout.teacherId } });
+        const accountCreatedDate = teacherProfile?.createdAt || teacherUser?.createdAt || new Date();
+
+        const startDate = previousApprovedPayout 
+            ? new Date(previousApprovedPayout.paidAt || previousApprovedPayout.createdAt)
+            : accountCreatedDate;
+            
+        if (previousApprovedPayout) {
+            startDate.setDate(startDate.getDate() + 1);
+        }
+        const endDate = updatedPayout.paidAt || new Date();
+
+        const formatDate = (dateVal) => {
+            if (!dateVal) return "";
+            const d = new Date(dateVal);
+            const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            return `${monthNames[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+        };
+
+        const billingPeriod = `${formatDate(startDate)} - ${formatDate(endDate)}`;
+
         await sendEmail(
             updatedPayout.teacher.email,
-            `PlovDev - Payout Request Approved (#REQ-${updatedPayout.id})`,
-            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout)
+            `PlovDev - Payout Transfer Receipt (#REQ-${updatedPayout.id})`,
+            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout, billingPeriod)
         );
     }
 
@@ -864,10 +938,6 @@ const rejectPayout = async (req, res) => {
 
     if (!payout) {
         throw new AppError('Payout request not found', 404);
-    }
-
-    if (payout.status !== 'PENDING') {
-        throw new AppError('Payout request is already processed', 400);
     }
 
     await payout.update({
@@ -1070,7 +1140,15 @@ const getAdminPayouts = async (req, res) => {
             const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
 
             // Balance is the teacher's net earnings minus approved payouts
-            payoutJson.teacher.balance = Math.max(0, totalEarned - totalApprovedPayouts);
+            const liveBalance = Math.max(0, totalEarned - totalApprovedPayouts);
+            payoutJson.teacher.balance = liveBalance;
+            payoutJson.teacher.lifetimeEarnings = totalEarned;
+
+            // Sync the pending request netPayout in real-time if it differs from the live balance
+            if (payoutJson.status === 'PENDING' && parseFloat(payoutJson.netPayout) !== liveBalance) {
+                await payout.update({ netPayout: liveBalance });
+                payoutJson.netPayout = liveBalance;
+            }
         } else {
             payoutJson.teacher = { balance: 0.00 };
         }
