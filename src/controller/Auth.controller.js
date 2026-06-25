@@ -778,6 +778,31 @@ const withdraw = async (req, res) => {
         }
       }
 
+      // ── Recruiter: handle job listings ────────────────────────────────────────
+      // Jobs with existing candidate applications are orphaned (kept for candidates).
+      // Jobs with no applications are hard-deleted along with their favorites.
+      if (db.JobListing) {
+        const jobListings = await db.JobListing.findAll({ where: { userId }, transaction: t });
+        for (const job of jobListings) {
+          const hasApplications = db.JobApplication
+            ? await db.JobApplication.count({ where: { jobId: job.id }, transaction: t })
+            : 0;
+
+          if (hasApplications > 0) {
+            // Keep the listing so candidates' applications are not lost — just orphan it
+            await job.update({ userId: null, status: 'rejected' }, { transaction: t });
+          } else {
+            // No applications — safe to hard-delete with all its favorites
+            await db.FavoriteJob.destroy({ where: { jobId: job.id }, transaction: t });
+            if (db.JobCloseFeedback) await db.JobCloseFeedback.destroy({ where: { jobId: job.id }, transaction: t });
+            await job.destroy({ transaction: t });
+          }
+        }
+      }
+
+      // ── Recruiter: destroy job applications submitted by this user as a candidate
+      if (db.JobApplication) await db.JobApplication.destroy({ where: { userId }, transaction: t });
+
       await db.user_profiles.destroy({ where: { userId }, transaction: t });
       await db.OtpCode.destroy({ where: { userId }, transaction: t });
       await db.refreshTokens.destroy({ where: { userId }, transaction: t });
@@ -786,7 +811,7 @@ const withdraw = async (req, res) => {
       await db.course_progress.destroy({ where: { userId }, transaction: t });
       await db.payments.update({ userId: null }, { where: { userId }, transaction: t });
       await db.Review.destroy({ where: { userId }, transaction: t });
-      await db.FavoriteJob.destroy({ where: { userId }, transaction: t });
+      await db.FavoriteJob.destroy({ where: { userId }, transaction: t }); // favorite jobs the user bookmarked
       await db.Wishlist.destroy({ where: { userId }, transaction: t });
       await db.QaReply.destroy({ where: { userId }, transaction: t });
       await db.QaPost.destroy({ where: { userId }, transaction: t });

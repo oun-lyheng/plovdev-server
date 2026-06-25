@@ -108,7 +108,7 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
         );
 
         // Track successfully uploaded video asset for cleanup if a subsequent task fails
-        uploadedVideos.push({ url: result.secure_url, publicId: result.public_id });
+        uploadedVideos.push({ lessonId: task.lessonId, url: result.secure_url, publicId: result.public_id });
 
         completedSteps += 1;
         const progressAfter = totalSteps > 0
@@ -152,6 +152,12 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
           try {
             await deleteVideoAsset(uploadedVideo.url, uploadedVideo.publicId);
             console.log(`[BackgroundUpload] Rolled back video asset: ${uploadedVideo.publicId}`);
+            
+            // Also reset DB fields so database doesn't point to deleted files
+            await lessons.update(
+              { videoUrl: null, videoPublicId: null, duration_secs: 0 },
+              { where: { id: uploadedVideo.lessonId } }
+            );
           } catch (rollbackVideoErr) {
             console.error(`[BackgroundUpload] Video asset rollback failed for ${uploadedVideo.publicId}:`, rollbackVideoErr.message);
           }
