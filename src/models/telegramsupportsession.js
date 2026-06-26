@@ -16,6 +16,15 @@ module.exports = (sequelize, DataTypes) => {
     admin_message_id: {
       type: DataTypes.STRING,
       allowNull: false
+    },
+    message_thread_id: {
+      type: DataTypes.STRING,
+      allowNull: true
+    },
+    is_active: {
+      type: DataTypes.BOOLEAN,
+      allowNull: false,
+      defaultValue: true
     }
   }, {
     sequelize,
