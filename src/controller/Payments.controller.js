@@ -202,7 +202,7 @@ const createPayment = async (req, res) => {
     // convert items to base64
     const paywayItems = encodeBase64(paywayItemsJson);
     const encodedReturnUrl = encodeBase64(
-      `${process.env.BACKEND_URL}/payments/webhook`,
+      `${process.env.BACKEND_URL}/api/v1/payments/webhook`,
     );
 
     // return data
