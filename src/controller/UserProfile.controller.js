@@ -78,7 +78,7 @@ const createUserProfile = async (req, res) => {
 const updateUserProfile = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { fullName, userName, gender, phoneNumber, bio, yearsExp, payoutAccount, github_url } = req.body;
+    const { fullName, userName, gender, phoneNumber, bio, yearsExp, payoutAccount, github_url, recruiter_setup_completed } = req.body;
 
     // 1. Fetch and update the user's name if provided
     const user = await Users.findByPk(userId);
@@ -145,6 +145,16 @@ const updateUserProfile = async (req, res) => {
       profilePublicId = result.public_id;
     }
 
+    // Parse boolean value for recruiter_setup_completed (handles string 'true' / 'false' from multipart/form-data FormData)
+    let setupCompleted = userProfile.recruiter_setup_completed;
+    if (recruiter_setup_completed !== undefined) {
+      if (recruiter_setup_completed === 'true' || recruiter_setup_completed === true) {
+        setupCompleted = true;
+      } else if (recruiter_setup_completed === 'false' || recruiter_setup_completed === false) {
+        setupCompleted = false;
+      }
+    }
+
     // 4. UPDATE PROFILE
     await userProfile.update({
       bio: bio !== undefined ? bio : userProfile.bio,
@@ -152,7 +162,8 @@ const updateUserProfile = async (req, res) => {
       payoutAccount: payoutAccount !== undefined ? payoutAccount : userProfile.payoutAccount,
       profileUrl,
       profilePublicId,
-      github_url: github_url !== undefined ? github_url : userProfile.github_url
+      github_url: github_url !== undefined ? github_url : userProfile.github_url,
+      recruiter_setup_completed: setupCompleted
     });
 
     // 5. Fetch updated profile with populated user details

@@ -405,12 +405,14 @@ const viewCourseById = async (req, res) => {
     // Check if user is logged in and enrolled
     let isUserEnrolled = false;
     let isAdmin = false;
+    let userId = null;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
       try {
         const decoded = jwt.verify(token, process.env.JWT_SECRET);
         if (decoded && decoded.id) {
+          userId = decoded.id;
           const enrollment = await enrollments.findOne({
             where: { userId: decoded.id, courseId }
           });
@@ -427,7 +429,7 @@ const viewCourseById = async (req, res) => {
     }
 
     const course = await courses.findOne({
-      where: { id: courseId , status: { [Op.in]: ["published", "retired"] } },
+      where: { id: courseId },
       include: [
         {
           model: Users,
@@ -479,6 +481,15 @@ const viewCourseById = async (req, res) => {
 
     if (!course) {
       return res.status(404).json({ message: "Course not found!" });
+    }
+
+    // Access control for draft/pending review/rejected courses:
+    // Only allow access to enrolled students, the course teacher, or admins.
+    if (course.status !== "published" && course.status !== "retired") {
+      const isTeacherOfCourse = userId && userId === course.teacherId;
+      if (!isUserEnrolled && !isAdmin && !isTeacherOfCourse) {
+        return res.status(404).json({ message: "Course not found!" });
+      }
     }
 
     if (course.status === "retired" && !isUserEnrolled && !isAdmin) {
@@ -850,7 +861,7 @@ const viewCourseContent = async (req, res) => {
     const userRole = req.user.role
 
     const course = await courses.findOne({
-      where: { id: courseId, status: { [Op.in]: ["published", "retired"] } },
+      where: { id: courseId },
       include: [
         {
           model: Users,
