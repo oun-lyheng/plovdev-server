@@ -1,5 +1,15 @@
 const jwt = require("jsonwebtoken");
 const { Users, enrollments } = require("../models"); // top-level import (not per-request)
+const Redis = require("ioredis");
+
+let redisClient = null;
+if (process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL);
+  } catch (err) {
+    console.error("[Auth Middleware] Redis connection failed:", err.message);
+  }
+}
 
 // ─── AUTHENTICATE TOKEN ───────────────────────────────────────────────────────
 const authenticateToken = async (req, res, next) => {
@@ -23,8 +33,20 @@ const authenticateToken = async (req, res, next) => {
       return res.status(401).json({ message: "Invalid or expired token!" });
     }
 
+    // Check JWT blacklist in Redis
+    if (redisClient) {
+      try {
+        const isBlacklisted = await redisClient.get(`blacklist:${token}`);
+        if (isBlacklisted) {
+          return res.status(401).json({ message: "Token is invalid or expired (logged out)!" });
+        }
+      } catch (err) {
+        console.error("[Auth Middleware] Blacklist check failed:", err.message);
+      }
+    }
+
     const user = await Users.findByPk(decoded.id, {
-      attributes: ["id", "is_active", "is_blocked", "role", "fullName", "userName"],
+      attributes: ["id", "is_active", "is_blocked", "role", "fullName", "userName", "password_changed_at"],
     });
 
     if (!user) {
@@ -103,7 +125,7 @@ const isInstructor = async (req, res, next) => {
     }
     const { user_profiles } = require("../models");
     const profile = await user_profiles.findOne({ where: { userId: req.user.id } });
-    if (!profile || (!profile.is_verified && !profile.accountNumber)) {
+    if (!profile || !profile.is_verified) {
       return res.status(403).json({ message: "Access denied! Instructor verification required." });
     }
     next();

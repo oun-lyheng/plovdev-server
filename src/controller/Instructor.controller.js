@@ -891,7 +891,7 @@ const getTeacherPayouts = async (req, res) => {
   const availableToWithdraw = nextExpectedPayout;
 
   // 6. Keep the existing PENDING TeacherPayout record in sync with the real unpaid balance
-  // so the admin dashboard also shows the correct amount (not the stale cron snapshot).
+  // or create a new PENDING record automatically if one does not exist.
   if (nextExpectedPayout > 0) {
     const pendingPayout = await TeacherPayout.findOne({
       where: {
@@ -900,50 +900,100 @@ const getTeacherPayouts = async (req, res) => {
       },
       order: [['createdAt', 'DESC']]
     });
-    if (pendingPayout && parseFloat(pendingPayout.netPayout) !== nextExpectedPayout) {
-      await pendingPayout.update({ netPayout: nextExpectedPayout });
+    if (pendingPayout) {
+      if (parseFloat(pendingPayout.netPayout) !== nextExpectedPayout) {
+        await pendingPayout.update({ netPayout: nextExpectedPayout });
+      }
+    } else {
+      const profile = await user_profiles.findOne({ where: { userId: teacherId } });
+      await TeacherPayout.create({
+        periodMonth: new Date(),
+        totalEarned: nextExpectedPayout,
+        commissionDeducted: 0.00,
+        netPayout: nextExpectedPayout,
+        status: 'PENDING',
+        payment_method: profile?.payoutAccount || 'ABA',
+        teacherId
+      });
     }
   }
 
-  // Helper utility to format billing period string based on the payout month (always the month before)
-  const formatBillingPeriod = (dateVal) => {
+  // Helper utility to format single date
+  const formatDate = (dateVal) => {
     if (!dateVal) return "";
     const d = new Date(dateVal);
-    d.setMonth(d.getMonth() - 1);
     const monthNames = [
-      "January", "February", "March", "April", "May", "June",
-      "July", "August", "September", "October", "November", "December"
+      "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+      "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
     ];
-    const year = d.getFullYear();
-    const monthIndex = d.getMonth();
-    const lastDay = new Date(year, monthIndex + 1, 0).getDate();
-    return `${monthNames[monthIndex]} 1-${lastDay}`;
+    return `${monthNames[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
   };
 
-  // 3. Retrieve all payout history records for the teacher
+  // Helper utility to format billing period string based on start and end dates
+  const formatBillingPeriodRange = (startDate, endDate, isPending) => {
+    const startStr = formatDate(startDate);
+    if (isPending) {
+      return `${startStr} - Present`;
+    }
+    const endStr = formatDate(endDate);
+    return `${startStr} - ${endStr}`;
+  };
+
+  // 3. Retrieve all payout history records for the teacher in chronological order
   const payoutHistoryList = await TeacherPayout.findAll({
     where: { teacherId },
-    order: [['periodMonth', 'DESC']]
+    order: [['createdAt', 'ASC']]
   });
 
-  // Retrieve teacher's bank name from profile
+  // Retrieve teacher profile/user to establish teacher registration date
+  const teacherUser = await Users.findByPk(teacherId);
   const teacherProfile = await user_profiles.findOne({ where: { userId: teacherId } });
+  
+  // Start date should be the date the user registered as a teacher (teacherProfile.createdAt)
+  const accountCreatedDate = teacherProfile?.createdAt || teacherUser?.createdAt || new Date();
   const teacherBank = teacherProfile?.payoutAccount || 'ABA';
 
-  const payoutHistory = payoutHistoryList.map(p => {
+  let lastApprovedPaidAt = accountCreatedDate;
+
+  const mappedPayouts = [];
+  for (const p of payoutHistoryList) {
+    const isApproved = p.status === 'APPROVED' || p.status === 'Paid';
+    const isPending = p.status === 'PENDING' || p.status === 'Processing';
+
+    // Start date is the day after the last approved payout's transfer date, or accountCreatedDate if first
+    const periodStartDate = new Date(lastApprovedPaidAt);
+    if (lastApprovedPaidAt !== accountCreatedDate) {
+      periodStartDate.setDate(periodStartDate.getDate() + 1);
+    }
+
+    // End date is paidAt/createdAt for approved payouts, or null/present for pending payouts
+    const periodEndDate = isPending ? null : (p.paidAt || p.createdAt);
+
+    const billingPeriodStr = formatBillingPeriodRange(periodStartDate, periodEndDate, isPending);
+
+    // Update lastApprovedPaidAt if this payout is approved
+    if (isApproved) {
+      lastApprovedPaidAt = p.paidAt || p.createdAt;
+    }
+
     const rawMethod = p.payment_method;
     const finalMethod = (!rawMethod || rawMethod.toLowerCase() === 'cc') ? teacherBank : rawMethod;
-    return {
+
+    mappedPayouts.push({
       id: p.id,
       date: p.paidAt || p.createdAt,
-      billingPeriod: formatBillingPeriod(p.periodMonth || p.createdAt),
+      billingPeriod: billingPeriodStr,
       amount: parseFloat(p.netPayout || 0.00),
       paymentMethod: finalMethod,
       bankName: finalMethod,
       status: p.status || 'Processing',
-      receiptUrl: p.receipt_url || null
-    };
-  });
+      receiptUrl: p.receipt_url || null,
+      createdAt: p.createdAt
+    });
+  }
+
+  // Sort mapped payouts by createdAt DESC for the history list
+  const payoutHistory = mappedPayouts.sort((a, b) => new Date(b.createdAt) - new Date(a.createdAt));
 
   // 4. Retrieve list of the teacher's published courses with enrollment counts, ratings, and course payouts
   const publishedCourses = await courses.findAll({
@@ -1089,8 +1139,7 @@ const updatePayoutDetails = async (req, res) => {
     accountName,
     accountNumber,
     khqr_url: khqrUrl,
-    khqr_publicId: khqrPublicId,
-    is_verified: true
+    khqr_publicId: khqrPublicId
   });
 
   // Create Admin Notification
@@ -1098,8 +1147,8 @@ const updatePayoutDetails = async (req, res) => {
     const { admin_notifications, Users } = require("../models");
     const user = await Users.findByPk(userId);
     const adminNotification = await admin_notifications.create({
-      title: "Pending Instructor Application",
-      message: `${user?.fullName || "A student"} has submitted an application to become an instructor.`,
+      title: "Payout Details Updated",
+      message: `${user?.fullName || "An instructor"} has updated their payout details.`,
       is_read: false,
       userId: userId,
       courseId: null

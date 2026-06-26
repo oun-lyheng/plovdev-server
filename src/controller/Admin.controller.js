@@ -102,19 +102,37 @@ const getDashboardStats = async (req, res) => {
         });
     }
 
-    const allApprovedPayments = await payments.findAll({
-        where: { status: 'APPROVED' },
-        attributes: ['amount', 'createdAt', 'paid_at']
+    const startDate = new Date(last6Months[0].year, last6Months[0].monthNum - 1, 1);
+
+    const monthlyStats = await payments.findAll({
+        where: {
+            status: 'APPROVED',
+            [Op.or]: [
+                { paid_at: { [Op.gte]: startDate } },
+                {
+                    paid_at: null,
+                    createdAt: { [Op.gte]: startDate }
+                }
+            ]
+        },
+        attributes: [
+            [sequelize.literal('COALESCE(EXTRACT(YEAR FROM COALESCE("paid_at", "createdAt")), 0)'), 'year'],
+            [sequelize.literal('COALESCE(EXTRACT(MONTH FROM COALESCE("paid_at", "createdAt")), 0)'), 'month'],
+            [sequelize.fn('SUM', sequelize.col('amount')), 'total']
+        ],
+        group: [
+            sequelize.literal('COALESCE(EXTRACT(YEAR FROM COALESCE("paid_at", "createdAt")), 0)'),
+            sequelize.literal('COALESCE(EXTRACT(MONTH FROM COALESCE("paid_at", "createdAt")), 0)')
+        ],
+        raw: true
     });
 
-    allApprovedPayments.forEach(payment => {
-        const paymentDate = new Date(payment.paid_at || payment.createdAt);
-        const pYear = paymentDate.getFullYear();
-        const pMonth = paymentDate.getMonth() + 1; // 1-indexed
-        
+    monthlyStats.forEach(stat => {
+        const pYear = parseInt(stat.year, 10);
+        const pMonth = parseInt(stat.month, 10);
         const target = last6Months.find(m => m.year === pYear && m.monthNum === pMonth);
         if (target) {
-            target.val += parseFloat(payment.amount);
+            target.val = parseFloat(stat.total || 0);
         }
     });
 
@@ -282,6 +300,9 @@ const getAdminUsers = async (req, res) => {
     const { page = 1, limit = 10, search, role, status } = req.query;
     const offset = (page - 1) * limit;
 
+    // Fetch online users list once asynchronously
+    const onlineUserIds = await getOnlineUsers();
+
     // 1. Calculate stats for the top cards
     const totalUsers = await Users.count();
     const totalInstructors = await Users.count({
@@ -326,11 +347,9 @@ const getAdminUsers = async (req, res) => {
 
     if (status) {
         if (status === 'active') {
-            const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
             idConditions.push({ [Op.in]: onlineUserIds.length > 0 ? onlineUserIds : [''] });
         } else if (status === 'inactive') {
-            const onlineUserIds = getOnlineUsers();
             whereClause.is_blocked = false;
             if (onlineUserIds.length > 0) {
                 idConditions.push({ [Op.notIn]: onlineUserIds });
@@ -417,7 +436,7 @@ const getAdminUsers = async (req, res) => {
             role: userRole,
             is_active: u.is_active,
             is_blocked: u.is_blocked,
-            is_online: isUserOnline(u.id),
+            is_online: onlineUserIds.includes(u.id),
             createdAt: u.createdAt,
             // Pass payout details for the admin verification display
             payoutAccount: u.userProfile?.payoutAccount || null,
@@ -545,8 +564,12 @@ const getAdminCourses = async (req, res) => {
     }
 
     if (categoryId) {
+        const parsedId = parseInt(categoryId);
+        if (isNaN(parsedId)) {
+            throw new AppError('Invalid category ID', 400);
+        }
         whereClause.id = {
-            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parseInt(categoryId)})`)
+            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parsedId})`)
         };
     }
 
@@ -820,15 +843,56 @@ const approvePayout = async (req, res) => {
         throw new AppError('Payout request not found', 404);
     }
 
-    if (payout.status !== 'PENDING') {
-        throw new AppError('Payout request is already processed', 400);
-    }
+    const amountPaid = req.body.amountPaid ? parseFloat(req.body.amountPaid) : null;
+    const finalPayoutAmount = (amountPaid !== null && !isNaN(amountPaid)) ? amountPaid : parseFloat(payout.netPayout);
 
     await payout.update({
         status: 'APPROVED',
         paidAt: new Date(),
-        receipt_url: receiptUrl || null
+        netPayout: finalPayoutAmount,
+        receipt_url: receiptUrl || payout.receipt_url || null
     });
+
+    // Auto-generate a new PENDING payout request for the remaining balance, if any
+    const teacherId = payout.teacherId;
+    const teacherCourses = await courses.findAll({
+        where: { teacherId },
+        attributes: ['id']
+    });
+    const courseIds = teacherCourses.map(c => c.id);
+    let totalEarned = 0;
+    if (courseIds.length > 0) {
+        const totalEarnedSum = await payments.sum('teacherPayout', {
+            where: {
+                courseId: { [Op.in]: courseIds },
+                status: 'APPROVED'
+            }
+        });
+        totalEarned = totalEarnedSum ? parseFloat(totalEarnedSum) : 0.00;
+    }
+
+    const totalApprovedPayoutsSum = await TeacherPayout.sum('netPayout', {
+        where: {
+            teacherId,
+            status: 'APPROVED'
+        }
+    });
+    const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
+    
+    const remainingBalance = Math.max(0, totalEarned - totalApprovedPayouts);
+    
+    if (remainingBalance > 0.01) {
+        const profile = await user_profiles.findOne({ where: { userId: teacherId } });
+        await TeacherPayout.create({
+            periodMonth: new Date(),
+            totalEarned: remainingBalance,
+            commissionDeducted: 0.00,
+            netPayout: remainingBalance,
+            status: 'PENDING',
+            payment_method: profile?.payoutAccount || 'ABA',
+            teacherId
+        });
+    }
 
     // Create Then Fetch Pattern
     const updatedPayout = await TeacherPayout.findOne({
@@ -842,10 +906,43 @@ const approvePayout = async (req, res) => {
 
     // Send email receipt to teacher
     if (updatedPayout && updatedPayout.teacher && updatedPayout.teacher.email) {
+        // Calculate the billing period range for this payout
+        const previousApprovedPayout = await TeacherPayout.findOne({
+            where: {
+                teacherId: updatedPayout.teacherId,
+                status: 'APPROVED',
+                id: { [Op.ne]: updatedPayout.id },
+                paidAt: { [Op.lt]: updatedPayout.paidAt || new Date() }
+            },
+            order: [['paidAt', 'DESC']]
+        });
+
+        const teacherUser = await Users.findByPk(updatedPayout.teacherId);
+        const teacherProfile = await user_profiles.findOne({ where: { userId: updatedPayout.teacherId } });
+        const accountCreatedDate = teacherProfile?.createdAt || teacherUser?.createdAt || new Date();
+
+        const startDate = previousApprovedPayout 
+            ? new Date(previousApprovedPayout.paidAt || previousApprovedPayout.createdAt)
+            : accountCreatedDate;
+            
+        if (previousApprovedPayout) {
+            startDate.setDate(startDate.getDate() + 1);
+        }
+        const endDate = updatedPayout.paidAt || new Date();
+
+        const formatDate = (dateVal) => {
+            if (!dateVal) return "";
+            const d = new Date(dateVal);
+            const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            return `${monthNames[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+        };
+
+        const billingPeriod = `${formatDate(startDate)} - ${formatDate(endDate)}`;
+
         await sendEmail(
             updatedPayout.teacher.email,
-            `PlovDev - Payout Request Approved (#REQ-${updatedPayout.id})`,
-            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout)
+            `PlovDev - Payout Transfer Receipt (#REQ-${updatedPayout.id})`,
+            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout, billingPeriod)
         );
     }
 
@@ -864,10 +961,6 @@ const rejectPayout = async (req, res) => {
 
     if (!payout) {
         throw new AppError('Payout request not found', 404);
-    }
-
-    if (payout.status !== 'PENDING') {
-        throw new AppError('Payout request is already processed', 400);
     }
 
     await payout.update({
@@ -1070,7 +1163,15 @@ const getAdminPayouts = async (req, res) => {
             const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
 
             // Balance is the teacher's net earnings minus approved payouts
-            payoutJson.teacher.balance = Math.max(0, totalEarned - totalApprovedPayouts);
+            const liveBalance = Math.max(0, totalEarned - totalApprovedPayouts);
+            payoutJson.teacher.balance = liveBalance;
+            payoutJson.teacher.lifetimeEarnings = totalEarned;
+
+            // Sync the pending request netPayout in real-time if it differs from the live balance
+            if (payoutJson.status === 'PENDING' && parseFloat(payoutJson.netPayout) !== liveBalance) {
+                await payout.update({ netPayout: liveBalance });
+                payoutJson.netPayout = liveBalance;
+            }
         } else {
             payoutJson.teacher = { balance: 0.00 };
         }
@@ -1338,40 +1439,34 @@ const purgeCourse = async (req, res) => {
     const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
     const cloudinary = require("../config/cloudinary");
 
-    // 1. Delete all sections and lessons assets asynchronously
+    const deletionTasks = [];
+
+    // 1. Gather all sections and lessons assets
     const allSections = await sections.findAll({ where: { courseId: id } });
-    for (let section of allSections) {
-        const allLessons = await lessons.findAll({ where: { sectionId: section.id } });
+    const sectionIds = allSections.map(s => s.id);
+    if (sectionIds.length > 0) {
+        const allLessons = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } } });
         for (let lesson of allLessons) {
             if (lesson.videoPublicId) {
-                const videoUrl = lesson.videoUrl;
-                const videoPublicId = lesson.videoPublicId;
-                setImmediate(async () => {
-                    try {
-                        await deleteVideoAsset(videoUrl, videoPublicId);
-                    } catch (err) {
-                        console.error("[Cleanup] Purge: Failed to delete lesson video:", err.message);
-                    }
+                deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId
                 });
             }
         }
     }
 
-    // 2. Delete thumbnail asynchronously
+    // 2. Gather thumbnail asset
     if (course.thumbnailPublicId) {
-        const thumbnailPublicId = course.thumbnailPublicId;
-        setImmediate(async () => {
-            try {
-                await cloudinary.uploader.destroy(thumbnailPublicId);
-            } catch (err) {
-                console.error("[Cleanup] Purge: Failed to delete thumbnail:", err.message);
-            }
+        deletionTasks.push({
+            type: 'thumbnail',
+            publicId: course.thumbnailPublicId
         });
     }
 
     // 3. Database purge in a transaction
     await sequelize.transaction(async (t) => {
-        const sectionIds = allSections.map(s => s.id);
         if (sectionIds.length > 0) {
             const lessonsInSections = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
             const lessonIds = lessonsInSections.map(l => l.id);
@@ -1406,6 +1501,22 @@ const purgeCourse = async (req, res) => {
         if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: id }, transaction: t });
 
         await course.destroy({ transaction: t });
+
+        t.afterCommit(() => {
+            deletionTasks.forEach(task => {
+                setImmediate(async () => {
+                    try {
+                        if (task.type === 'video') {
+                            await deleteVideoAsset(task.url, task.publicId);
+                        } else if (task.type === 'thumbnail') {
+                            await cloudinary.uploader.destroy(task.publicId);
+                        }
+                    } catch (err) {
+                        console.error(`[Cleanup] Purge: Failed to delete asset:`, err.message);
+                    }
+                });
+            });
+        });
     });
 
     res.status(200).json({

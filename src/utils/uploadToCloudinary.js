@@ -26,7 +26,7 @@ function isB2Configured() {
 }
 
 // Upload helper for Backblaze B2
-async function uploadToB2(buffer, options = {}) {
+async function uploadToB2(filePathOrBuffer, options = {}) {
   const s3 = new S3Client({
     endpoint: `https://s3.${process.env.B2_REGION}.backblazeb2.com`,
     credentials: {
@@ -42,13 +42,25 @@ async function uploadToB2(buffer, options = {}) {
   const fileKey = `${folder}video-${timestamp}-${randomSuffix}.mp4`;
 
   console.log(`[B2 Upload] Uploading ${fileKey} to bucket ${process.env.B2_BUCKET_NAME}...`);
+  
+  const body = typeof filePathOrBuffer === 'string'
+    ? fs.createReadStream(filePathOrBuffer)
+    : filePathOrBuffer;
+
   await s3.send(new PutObjectCommand({
     Bucket: process.env.B2_BUCKET_NAME,
     Key: fileKey,
-    Body: buffer,
+    Body: body,
     ContentType: "video/mp4",
     ACL: "public-read",
   }));
+
+  // Clean up disk file if path was passed
+  if (typeof filePathOrBuffer === 'string') {
+    fs.unlink(filePathOrBuffer, (err) => {
+      if (err) console.error("Failed to delete temp B2 upload file:", filePathOrBuffer, err);
+    });
+  }
 
   const host = process.env.B2_CDN_URL 
     ? process.env.B2_CDN_URL.replace(/\/$/, "") 
@@ -65,20 +77,25 @@ async function uploadToB2(buffer, options = {}) {
 }
 
 // Inner helper to upload to Cloudinary (contains the sync-to-async fallback retry)
-function uploadToCloudinaryInner(buffer, options = {}) {
+function uploadToCloudinaryInner(filePathOrBuffer, options = {}) {
   return new Promise((resolve, reject) => {
-    // 1. Create a unique temporary file path inside the workspace
-    const tempDir = path.join(__dirname, "../../temp_uploads");
-    if (!fs.existsSync(tempDir)) {
-      fs.mkdirSync(tempDir, { recursive: true });
+    const isPath = typeof filePathOrBuffer === 'string';
+    let filePath = '';
+    let shouldCleanup = true;
+
+    if (isPath) {
+      filePath = filePathOrBuffer;
+    } else {
+      // Create a unique temporary file path inside the workspace
+      const tempDir = path.join(__dirname, "../../temp_uploads");
+      if (!fs.existsSync(tempDir)) {
+        fs.mkdirSync(tempDir, { recursive: true });
+      }
+      filePath = path.join(tempDir, `video-${Date.now()}-${Math.floor(Math.random() * 10000)}.mp4`);
     }
-    const tempFilePath = path.join(tempDir, `video-${Date.now()}-${Math.floor(Math.random() * 10000)}.mp4`);
-    
-    // 2. Write the buffer to the temporary file
-    fs.writeFile(tempFilePath, buffer, (err) => {
-      if (err) return reject(err);
-      
-      const fileSize = buffer.length;
+
+    const startUpload = () => {
+      const fileSize = isPath ? fs.statSync(filePath).size : filePathOrBuffer.length;
       const useChunked = fileSize >= 20 * 1024 * 1024; // 20 MB threshold
       
       const uploadCallback = (uploadErr, result) => {
@@ -101,9 +118,11 @@ function uploadToCloudinaryInner(buffer, options = {}) {
             
             const asyncCallback = (asyncErr, asyncResult) => {
               // Clean up temp file
-              fs.unlink(tempFilePath, (unlinkErr) => {
-                if (unlinkErr) console.error("Failed to delete temp file:", tempFilePath, unlinkErr);
-              });
+              if (shouldCleanup) {
+                fs.unlink(filePath, (unlinkErr) => {
+                  if (unlinkErr) console.error("Failed to delete temp file:", filePath, unlinkErr);
+                });
+              }
               
               if (asyncErr) {
                 console.error("[Cloudinary Upload] Async fallback retry failed:", asyncErr);
@@ -123,13 +142,13 @@ function uploadToCloudinaryInner(buffer, options = {}) {
             
             if (useChunked) {
               cloudinary.uploader.upload_large(
-                tempFilePath,
+                filePath,
                 { ...asyncOptions, chunk_size: 6000000 },
                 asyncCallback
               );
             } else {
               cloudinary.uploader.upload(
-                tempFilePath,
+                filePath,
                 asyncOptions,
                 asyncCallback
               );
@@ -138,50 +157,69 @@ function uploadToCloudinaryInner(buffer, options = {}) {
           }
           
           // Clean up temp file on other failures
-          fs.unlink(tempFilePath, (unlinkErr) => {
-            if (unlinkErr) console.error("Failed to delete temp file:", tempFilePath, unlinkErr);
-          });
+          if (shouldCleanup) {
+            fs.unlink(filePath, (unlinkErr) => {
+              if (unlinkErr) console.error("Failed to delete temp file:", filePath, unlinkErr);
+            });
+          }
           console.error(`[Cloudinary Upload] upload ${useChunked ? 'upload_large' : 'upload'} raw error:`, uploadErr);
           return reject(uploadErr);
         }
         
         // Clean up temp file on success
-        fs.unlink(tempFilePath, (unlinkErr) => {
-          if (unlinkErr) console.error("Failed to delete temp file:", tempFilePath, unlinkErr);
-        });
+        if (shouldCleanup) {
+          fs.unlink(filePath, (unlinkErr) => {
+            if (unlinkErr) console.error("Failed to delete temp file:", filePath, unlinkErr);
+          });
+        }
         resolve(result);
       };
 
       // 3. Upload using the appropriate method
       if (useChunked) {
         cloudinary.uploader.upload_large(
-          tempFilePath,
+          filePath,
           { ...options, resource_type: "video", chunk_size: 6000000 },
           uploadCallback
         );
       } else {
         cloudinary.uploader.upload(
-          tempFilePath,
+          filePath,
           { ...options, resource_type: "video" },
           uploadCallback
         );
       }
-    });
+    };
+
+    if (isPath) {
+      startUpload();
+    } else {
+      // Write the buffer to the temporary file
+      fs.writeFile(filePath, filePathOrBuffer, (err) => {
+        if (err) return reject(err);
+        startUpload();
+      });
+    }
   });
 }
 
 // Balancer entry point
-function uploadVideoToCloudinary(buffer, options = {}) {
-  const fileSize = buffer.length;
+function uploadVideoToCloudinary(filePathOrBuffer, options = {}) {
+  let fileSize = 0;
+  if (typeof filePathOrBuffer === 'string') {
+    fileSize = fs.statSync(filePathOrBuffer).size;
+  } else {
+    fileSize = filePathOrBuffer.length;
+  }
   const B2_THRESHOLD = 15 * 1024 * 1024; // 15 MB threshold for routing to B2
 
   if (fileSize >= B2_THRESHOLD && isB2Configured()) {
     console.log(`[Video Balancer] File size (${(fileSize / (1024 * 1024)).toFixed(2)} MB) >= 15 MB and B2 is configured. Routing to Backblaze B2...`);
-    return uploadToB2(buffer, options);
+    return uploadToB2(filePathOrBuffer, options);
   }
 
   console.log(`[Video Balancer] Routing upload to Cloudinary (Size: ${(fileSize / (1024 * 1024)).toFixed(2)} MB)...`);
-  return uploadToCloudinaryInner(buffer, options);
+  return uploadToCloudinaryInner(filePathOrBuffer, options);
 }
 
 async function deleteFromB2(fileKey) {

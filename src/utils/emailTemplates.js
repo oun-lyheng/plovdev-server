@@ -222,13 +222,19 @@ const getResetPasswordEmail = (fullName, otpCode) => {
   `;
 };
 
-/**
- * Returns a beautifully styled, responsive HTML email receipt for teacher payout approvals.
- */
-const getPayoutReceiptEmail = (fullName, payout) => {
+const getPayoutReceiptEmail = (fullName, payout, billingPeriod) => {
   const amountStr = parseFloat(payout.netPayout || 0).toFixed(2);
-  const grossStr = parseFloat(payout.totalEarned || 0).toFixed(2);
-  const commissionStr = parseFloat(payout.commissionDeducted || 0).toFixed(2);
+  const netAmount = parseFloat(payout.netPayout || 0);
+  const grossAmount = payout.totalEarned && parseFloat(payout.totalEarned) > 0 
+    ? parseFloat(payout.totalEarned) 
+    : parseFloat((netAmount / 0.60).toFixed(2));
+  const commissionAmount = payout.commissionDeducted && parseFloat(payout.commissionDeducted) > 0
+    ? parseFloat(payout.commissionDeducted)
+    : parseFloat((grossAmount * 0.40).toFixed(2));
+
+  const grossStr = grossAmount.toFixed(2);
+  const commissionStr = commissionAmount.toFixed(2);
+
   const dateStr = new Date(payout.paidAt || new Date()).toLocaleDateString('en-US', {
     year: 'numeric',
     month: 'long',
@@ -236,11 +242,11 @@ const getPayoutReceiptEmail = (fullName, payout) => {
   });
 
   const receiptButton = payout.receipt_url ? `
-          <div style="text-align: center; margin: 24px 0 16px 0;">
-            <a href="${payout.receipt_url}" target="_blank" style="display: inline-block; background-color: #E65100; color: #ffffff; text-decoration: none; padding: 12px 24px; font-size: 14px; font-weight: bold; border-radius: 8px; box-shadow: 0 4px 6px rgba(230, 81, 0, 0.25);">
-              View Transaction Receipt
-            </a>
-          </div>
+    <div style="text-align: center; margin: 30px 0 10px 0;">
+      <a href="${payout.receipt_url}" target="_blank" style="display: inline-block; background-color: #0F172A; color: #ffffff; text-decoration: none; padding: 12px 28px; font-size: 14px; font-weight: 600; border-radius: 6px; box-shadow: 0 4px 6px rgba(15, 23, 42, 0.15);">
+        View Transaction Receipt
+      </a>
+    </div>
   ` : '';
 
   return `
@@ -252,127 +258,215 @@ const getPayoutReceiptEmail = (fullName, payout) => {
       <title>Payout Receipt - PlovDev</title>
       <style>
         body {
-          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
-          background-color: #f4f6f8;
+          font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
+          background-color: #F8FAFC;
           margin: 0;
           padding: 0;
           -webkit-font-smoothing: antialiased;
         }
+        .wrapper {
+          width: 100%;
+          background-color: #F8FAFC;
+          padding: 40px 0;
+        }
         .container {
-          max-width: 600px;
-          margin: 40px auto;
+          max-width: 560px;
+          margin: 0 auto;
           background-color: #ffffff;
-          border-radius: 12px;
-          box-shadow: 0 4px 12px rgba(0, 0, 0, 0.05);
+          border-radius: 8px;
+          border: 1px solid #E2E8F0;
           overflow: hidden;
-          border: 1px solid #eef2f6;
+          box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.05), 0 2px 4px -1px rgba(0, 0, 0, 0.03);
         }
         .header {
-          background: linear-gradient(135deg, #FFC107, #FFA000);
-          padding: 30px 20px;
+          padding: 32px 32px 20px 32px;
           text-align: center;
-          color: #1a1a1a;
         }
-        .header h1 {
-          margin: 0;
-          font-size: 24px;
+        .logo {
+          font-size: 20px;
+          font-weight: 800;
+          color: #0F172A;
+          letter-spacing: -0.5px;
+          margin-bottom: 16px;
+        }
+        .badge {
+          display: inline-block;
+          font-size: 11px;
           font-weight: 700;
+          text-transform: uppercase;
+          letter-spacing: 1px;
+          color: #475569;
+          background-color: #F1F5F9;
+          padding: 4px 10px;
+          border-radius: 100px;
+          margin-bottom: 12px;
+        }
+        .amount-display {
+          margin: 8px 0;
+        }
+        .amount {
+          font-size: 38px;
+          font-weight: 800;
+          color: #0F172A;
+          line-height: 1;
+        }
+        .status-text {
+          font-size: 14px;
+          color: #10B981;
+          font-weight: 600;
+          margin-top: 6px;
+        }
+        .divider {
+          height: 1px;
+          background-color: #F1F5F9;
+          margin: 24px 32px;
         }
         .content {
-          padding: 30px;
-          color: #333333;
+          padding: 0 32px;
+          color: #334155;
+          font-size: 14px;
           line-height: 1.6;
         }
-        .content h2 {
-          margin-top: 0;
-          font-size: 18px;
-          color: #1a1a1a;
-          font-weight: 600;
+        .content p {
+          margin: 0 0 16px 0;
         }
-        .receipt-card {
-          background-color: #fcfcfd;
-          border: 1px solid #eef2f6;
-          border-radius: 8px;
-          padding: 20px;
-          margin: 20px 0;
+        .meta-table {
+          width: 100%;
+          border-collapse: collapse;
+          margin-bottom: 24px;
         }
-        .receipt-row {
-          display: flex;
-          justify-content: space-between;
-          border-bottom: 1px solid #f4f6f8;
+        .meta-row td {
           padding: 8px 0;
-          font-size: 14px;
+          font-size: 13px;
+          vertical-align: top;
         }
-        .receipt-row:last-child {
-          border-bottom: none;
-          font-weight: bold;
-          font-size: 16px;
-          color: #E65100;
+        .meta-label {
+          color: #64748B;
+          width: 130px;
+          font-weight: 500;
         }
-        .receipt-label {
-          color: #666666;
-        }
-        .receipt-value {
-          color: #1a1a1a;
+        .meta-value {
+          color: #0F172A;
+          font-weight: 600;
           text-align: right;
         }
-        .footer {
-          background-color: #fafbfc;
-          padding: 20px;
-          text-align: center;
-          border-top: 1px solid #eef2f6;
+        .breakdown-card {
+          background-color: #F8FAFC;
+          border: 1px solid #E2E8F0;
+          border-radius: 6px;
+          padding: 16px;
+          margin: 20px 0;
+        }
+        .breakdown-title {
           font-size: 12px;
-          color: #888888;
+          font-weight: 700;
+          color: #475569;
+          text-transform: uppercase;
+          letter-spacing: 0.5px;
+          margin-bottom: 12px;
+        }
+        .breakdown-row {
+          display: flex;
+          justify-content: space-between;
+          padding: 6px 0;
+          font-size: 13px;
+        }
+        .breakdown-row.total {
+          border-top: 1px solid #E2E8F0;
+          margin-top: 8px;
+          padding-top: 10px;
+          font-weight: 700;
+          font-size: 14px;
+          color: #0F172A;
+        }
+        .breakdown-row.total .val {
+          color: #0F172A;
+        }
+        .breakdown-row .lbl {
+          color: #64748B;
+        }
+        .breakdown-row .val {
+          color: #334155;
+          font-weight: 600;
+        }
+        .footer {
+          background-color: #F8FAFC;
+          border-top: 1px solid #E2E8F0;
+          padding: 24px 32px;
+          text-align: center;
+          font-size: 12px;
+          color: #64748B;
+          line-height: 1.5;
         }
         .footer a {
-          color: #E65100;
-          text-decoration: none;
+          color: #0F172A;
+          text-decoration: underline;
+          font-weight: 500;
         }
       </style>
     </head>
     <body>
-      <div class="container">
-        <div class="header">
-          <h1>Payment Transfer Receipt</h1>
-        </div>
-        <div class="content">
-          <h2>Hello ${fullName},</h2>
-          <p>We are pleased to inform you that your payout request has been approved and processed successfully. Below are the transfer details:</p>
-          
-          <div class="receipt-card">
-            <div class="receipt-row">
-              <span class="receipt-label">Payout Request ID</span>
-              <span class="receipt-value">REQ-${payout.id}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Date Transferred</span>
-              <span class="receipt-value">${dateStr}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Payment Method</span>
-              <span class="receipt-value">${payout.payment_method || 'ABA Bank Transfer'}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Gross Earnings</span>
-              <span class="receipt-value">$${grossStr}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Commission Deducted (40%)</span>
-              <span class="receipt-value">-$${commissionStr}</span>
-            </div>
-            <div class="receipt-row">
-              <span class="receipt-label">Net Amount Credited (60%)</span>
-              <span class="receipt-value">$${amountStr}</span>
+      <div class="wrapper">
+        <div class="container">
+          <div class="header">
+            <div class="logo">PlovDev</div>
+            <div class="badge">Official Notification</div>
+            <div class="amount-display">
+              <div class="amount">$${amountStr}</div>
+              <div class="status-text">✓ Transferred Successfully</div>
             </div>
           </div>
           
-          ${receiptButton}
+          <div class="divider"></div>
           
-          <p>The funds should reflect in your registered payout account shortly. If you have any questions or did not receive this transfer, please contact support.</p>
-        </div>
-        <div class="footer">
-          <p>© ${new Date().getFullYear()} PlovDev. All rights reserved.</p>
-          <p>Support: <a href="mailto:support@plovdev.com">support@plovdev.com</a></p>
+          <div class="content">
+            <p>Hello ${fullName},</p>
+            <p>This is a formal notification that your payout has been approved and processed. The funds have been successfully transferred to your registered account.</p>
+            
+            <table class="meta-table">
+              <tr class="meta-row">
+                <td class="meta-label">Payout Request ID</td>
+                <td class="meta-value">#REQ-${payout.id}</td>
+              </tr>
+              <tr class="meta-row">
+                <td class="meta-label">Transfer Date</td>
+                <td class="meta-value">${dateStr}</td>
+              </tr>
+              <tr class="meta-row">
+                <td class="meta-label">Billing Period</td>
+                <td class="meta-value">${billingPeriod || 'N/A'}</td>
+              </tr>
+              <tr class="meta-row">
+                <td class="meta-label">Payment Method</td>
+                <td class="meta-value">${payout.payment_method || 'ABA Bank'}</td>
+              </tr>
+            </table>
+
+            <div class="breakdown-card">
+              <div class="breakdown-title">Earnings Breakdown</div>
+              <div class="breakdown-row">
+                <span class="lbl">Gross Sales Revenue (100%)</span>
+                <span class="val">$${grossStr}</span>
+              </div>
+              <div class="breakdown-row">
+                <span class="lbl">Platform Commission (40%)</span>
+                <span class="val">-$${commissionStr}</span>
+              </div>
+              <div class="breakdown-row total">
+                <span class="lbl">Net Amount Paid (60%)</span>
+                <span class="val">$${amountStr}</span>
+              </div>
+            </div>
+
+            ${receiptButton}
+
+            <p style="margin-top: 24px; font-size: 13px; color: #64748B;">Please allow 1-2 business days for the funds to reflect in your bank account, depending on your bank's processing times. If you have any questions, please contact our support team.</p>
+          </div>
+          
+          <div class="footer">
+            <p>© ${new Date().getFullYear()} PlovDev. All rights reserved.</p>
+            <p>If you did not expect this notification, please contact <a href="mailto:support@plovdev.com">support@plovdev.com</a></p>
+          </div>
         </div>
       </div>
     </body>

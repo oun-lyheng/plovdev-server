@@ -70,5 +70,6 @@ module.exports = {
   getReqTime,
   buildPurchaseHash,
   encodeBase64,
-  buildCheckTransactionHash
+  buildCheckTransactionHash,
+  signPayWay
 };

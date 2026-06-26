@@ -1,5 +1,5 @@
 const { sequelize, payments, courses, Users, enrollments, course_progress, sections, lessons, admin_notifications } = require("../models");
-const { getReqTime, encodeBase64, buildPurchaseHash, buildCheckTransactionHash } = require("../utils/payment.utils");
+const { getReqTime, encodeBase64, buildPurchaseHash, buildCheckTransactionHash, signPayWay } = require("../utils/payment.utils");
 const AppError = require("../utils/appError");
 const sendEmail = require("../utils/sendEmail");
 const { getStudentPurchaseReceiptEmail } = require("../utils/emailTemplates");
@@ -136,17 +136,19 @@ const createPayment = async (req, res) => {
                             }, { transaction });
 
                             // Send email receipt to student
-                            if (user && user.email) {
-                                try {
-                                    await sendEmail(
-                                        user.email,
-                                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                        getStudentPurchaseReceiptEmail(user.fullName, payment, courseRecord)
-                                    );
-                                } catch (emailErr) {
-                                    console.error("Failed to send student receipt email:", emailErr.message);
+                            transaction.afterCommit(async () => {
+                                if (user && user.email) {
+                                    try {
+                                        await sendEmail(
+                                            user.email,
+                                            `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                            getStudentPurchaseReceiptEmail(user.fullName, payment, courseRecord)
+                                        );
+                                    } catch (emailErr) {
+                                        console.error("Failed to send student receipt email:", emailErr.message);
+                                    }
                                 }
-                            }
+                            });
                         });
 
                         return res.status(200).json({
@@ -263,6 +265,144 @@ const createPayment = async (req, res) => {
 };
 
 //  CHECKOUT THE TRASACTION
+const processStripeEnrollment = async (stripeId, paymentIntentId, stripeAmount, stripeMetadata, paidAt) => {
+    const finalUserId = stripeMetadata.userId ? parseInt(stripeMetadata.userId) : null;
+    const finalCourseId = stripeMetadata.courseId ? parseInt(stripeMetadata.courseId) : null;
+
+    if (!finalUserId || !finalCourseId) {
+        console.warn("[Stripe Webhook] Missing userId or courseId in metadata. Skipping database update.");
+        return;
+    }
+
+    const calculateCommission = parseFloat((stripeAmount * 0.40).toFixed(2));
+    const calculateTeacherPayout = parseFloat((stripeAmount * 0.60).toFixed(2));
+
+    await sequelize.transaction(async (transaction) => {
+        let payment = await payments.findOne({
+            where: { transaction_id: [stripeId, paymentIntentId].filter(Boolean) },
+            transaction
+        });
+
+        if (!payment) {
+            payment = await payments.create({
+                amount: stripeAmount,
+                commission: calculateCommission,
+                teacherPayout: calculateTeacherPayout,
+                status: "APPROVED",
+                transaction_id: paymentIntentId || stripeId,
+                payment_method: "STRIPE",
+                is_refunded: false,
+                userId: finalUserId,
+                courseId: finalCourseId,
+                paid_at: paidAt
+            }, { transaction });
+        } else if (payment.status !== "APPROVED") {
+            await payment.update({
+                status: "APPROVED",
+                paid_at: paidAt,
+                transaction_id: paymentIntentId || payment.transaction_id
+            }, { transaction });
+        } else {
+            // Already approved
+            return;
+        }
+
+        let enrollment = await enrollments.findOne({
+            where: { userId: finalUserId, courseId: finalCourseId },
+            transaction
+        });
+
+        let created = false;
+        if (!enrollment) {
+            enrollment = await enrollments.create({
+                userId: finalUserId,
+                courseId: finalCourseId,
+                paymentId: payment.id,
+                enrollmentAt: new Date(),
+                isCompleted: false
+            }, { transaction });
+            created = true;
+        }
+
+        if (created) {
+            const totalLessons = await lessons.count({
+                include: [{
+                    model: sections,
+                    as: "section",
+                    where: { courseId: finalCourseId }
+                }],
+                transaction
+            });
+
+            await course_progress.create({
+                userId: finalUserId,
+                courseId: finalCourseId,
+                total_lessons: totalLessons,
+                completed_lessons: 0,
+                percentage: 0,
+                is_completed: false
+            }, { transaction });
+
+            await courses.increment('totalStudents', {
+                by: 1,
+                where: { id: finalCourseId },
+                transaction
+            });
+        }
+
+        // Create Admin Notification
+        const user = await Users.findByPk(finalUserId, { transaction });
+        const course = await courses.findByPk(finalCourseId, { transaction });
+
+        const notification = await admin_notifications.create({
+            title: "New Student Enrollment",
+            message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
+            is_read: false,
+            userId: finalUserId,
+            courseId: finalCourseId
+        }, { transaction });
+
+        transaction.afterCommit(async () => {
+            // Send email receipt to student
+            if (user && user.email) {
+                try {
+                    await sendEmail(
+                        user.email,
+                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                        getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                    );
+                } catch (emailErr) {
+                    console.error("Failed to send student receipt email:", emailErr.message);
+                }
+            }
+
+            // Send Socket notification
+            try {
+                const populatedNotification = await admin_notifications.findOne({
+                    where: { id: notification.id },
+                    include: [
+                        {
+                            model: Users,
+                            as: "user",
+                            attributes: { exclude: ["password"] }
+                        },
+                        {
+                            model: courses,
+                            as: "course",
+                            attributes: ["id", "title_en", "price"]
+                        }
+                    ]
+                });
+                const { sendAdminNotification } = require("../utils/socket");
+                sendAdminNotification(populatedNotification);
+            } catch (err) {
+                console.error("Failed to emit payment notification socket event:", err.message);
+            }
+        });
+    });
+};
+
+//  CHECKOUT THE TRASACTION
 const  checkoutTransactions = async (req, res) => {
     const { tranId } = req.params;
     const userId = req.user.id
@@ -331,178 +471,7 @@ const  checkoutTransactions = async (req, res) => {
             const finalCourseId = payment ? payment.courseId : (stripeMetadata.courseId ? parseInt(stripeMetadata.courseId) : null);
 
             if (isSucceeded) {
-                if (!payment) {
-                    const calculateCommission = parseFloat((stripeAmount * 0.40).toFixed(2));
-                    const calculateTeacherPayout = parseFloat((stripeAmount * 0.60).toFixed(2));
-
-                    await sequelize.transaction(async (transaction) => {
-                        let existingPayment = await payments.findOne({
-                            where: { transaction_id: paymentIntentId || stripeId },
-                            transaction
-                        });
-
-                        if (!existingPayment) {
-                            payment = await payments.create({
-                                amount: stripeAmount,
-                                commission: calculateCommission,
-                                teacherPayout: calculateTeacherPayout,
-                                status: "APPROVED",
-                                transaction_id: paymentIntentId || stripeId,
-                                payment_method: "STRIPE",
-                                is_refunded: false,
-                                userId: finalUserId,
-                                courseId: finalCourseId,
-                                paid_at: paidAt
-                            }, { transaction });
-
-                            if (finalCourseId) {
-                                let enrollment = await enrollments.findOne({
-                                    where: { userId: finalUserId, courseId: finalCourseId },
-                                    transaction
-                                });
-
-                                let created = false;
-                                if (!enrollment) {
-                                    enrollment = await enrollments.create({
-                                        userId: finalUserId,
-                                        courseId: finalCourseId,
-                                        paymentId: payment.id,
-                                        enrollmentAt: new Date(),
-                                        isCompleted: false
-                                    }, { transaction });
-                                    created = true;
-                                }
-
-                                if (created) {
-                                    const totalLessons = await lessons.count({
-                                        include: [{
-                                            model: sections,
-                                            as: "section",
-                                            where: { courseId: finalCourseId }
-                                        }],
-                                        transaction
-                                    });
-
-                                    await course_progress.create({
-                                        userId: finalUserId,
-                                        courseId: finalCourseId,
-                                        total_lessons: totalLessons,
-                                        completed_lessons: 0,
-                                        percentage: 0,
-                                        is_completed: false
-                                    }, { transaction });
-
-                                    await courses.increment('totalStudents', {
-                                        by: 1,
-                                        where: { id: finalCourseId },
-                                        transaction
-                                    });
-                                }
-
-                                const user = await Users.findByPk(finalUserId, { transaction });
-                                const course = await courses.findByPk(finalCourseId, { transaction });
-
-                                await admin_notifications.create({
-                                    title: "New Student Enrollment",
-                                    message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
-                                    is_read: false,
-                                    userId: finalUserId,
-                                    courseId: finalCourseId
-                                }, { transaction });
-
-                                if (user && user.email) {
-                                    try {
-                                        await sendEmail(
-                                            user.email,
-                                            `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                            getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                                        );
-                                    } catch (emailErr) {
-                                        console.error("Failed to send student receipt email:", emailErr.message);
-                                    }
-                                }
-                            }
-                        } else {
-                            payment = existingPayment;
-                        }
-                    });
-                } else if (payment.status !== "APPROVED") {
-                    await sequelize.transaction(async (transaction) => {
-                        await payment.update({
-                            status: "APPROVED",
-                            paid_at: paidAt,
-                            transaction_id: paymentIntentId
-                        }, { transaction });
-
-                        if (payment.courseId) {
-                            let enrollment = await enrollments.findOne({
-                                where: { userId: payment.userId, courseId: payment.courseId },
-                                transaction
-                            });
-
-                            let created = false;
-                            if (!enrollment) {
-                                enrollment = await enrollments.create({
-                                    userId: payment.userId,
-                                    courseId: payment.courseId,
-                                    paymentId: payment.id,
-                                    enrollmentAt: new Date(),
-                                    isCompleted: false
-                                }, { transaction });
-                                created = true;
-                            }
-
-                            if (created) {
-                                const totalLessons = await lessons.count({
-                                    include: [{
-                                        model: sections,
-                                        as: "section",
-                                        where: { courseId: payment.courseId }
-                                    }],
-                                    transaction
-                                });
-
-                                await course_progress.create({
-                                    userId: payment.userId,
-                                    courseId: payment.courseId,
-                                    total_lessons: totalLessons,
-                                    completed_lessons: 0,
-                                    percentage: 0,
-                                    is_completed: false
-                                }, { transaction });
-
-                                await courses.increment('totalStudents', {
-                                    by: 1,
-                                    where: { id: payment.courseId },
-                                    transaction
-                                });
-                            }
-
-                            const user = await Users.findByPk(payment.userId, { transaction });
-                            const course = await courses.findByPk(payment.courseId, { transaction });
-
-                            await admin_notifications.create({
-                                title: "New Student Enrollment",
-                                message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
-                                is_read: false,
-                                userId: payment.userId,
-                                courseId: payment.courseId
-                            }, { transaction });
-
-                            if (user && user.email) {
-                                try {
-                                    await sendEmail(
-                                        user.email,
-                                        `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                        getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                                    );
-                                } catch (emailErr) {
-                                    console.error("Failed to send student receipt email:", emailErr.message);
-                                }
-                            }
-                        }
-                    });
-                }
+                await processStripeEnrollment(stripeId, paymentIntentId, stripeAmount, { userId: finalUserId, courseId: finalCourseId }, paidAt);
             } else if (stripeStatus === "requires_payment_method" || stripeStatus === "canceled") {
                 if (payment) {
                     await payment.update({ status: "DECLINED" });
@@ -518,7 +487,7 @@ const  checkoutTransactions = async (req, res) => {
             }) : {
                 transaction_id: stripeId,
                 amount: stripeAmount,
-                status: "PENDING",
+                status: isSucceeded ? "APPROVED" : "PENDING",
                 payment_method: "STRIPE",
                 userId: finalUserId,
                 courseId: finalCourseId
@@ -650,17 +619,19 @@ const  checkoutTransactions = async (req, res) => {
                     notificationId = notification.id;
 
                     // Send email receipt to student
-                    if (user && user.email) {
-                        try {
-                            await sendEmail(
-                                user.email,
-                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                            );
-                        } catch (emailErr) {
-                            console.error("Failed to send student receipt email:", emailErr.message);
+                    transaction.afterCommit(async () => {
+                        if (user && user.email) {
+                            try {
+                                await sendEmail(
+                                    user.email,
+                                    `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                    getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                );
+                            } catch (emailErr) {
+                                console.error("Failed to send student receipt email:", emailErr.message);
+                            }
                         }
-                    }
+                    });
                 });
 
                 if (notificationId) {
@@ -718,10 +689,23 @@ const  checkoutTransactions = async (req, res) => {
 
 // HANDLE WEBHOOK NOTIFICATION
 const handlePaymentWebhook = async (req, res) => {
-    const { tran_id } = req.body;
+    const { tran_id, req_time, amount, status, hash } = req.body;
 
     if (!tran_id) {
         throw new AppError("Transaction ID is required", 400);
+    }
+
+    if (!hash || !req_time || !amount || !status) {
+        console.warn("[ABA Webhook] Missing signature verification fields.");
+        return res.status(400).json({ error: "Missing signature verification fields" });
+    }
+
+    const merchant_id = process.env.ABA_PAYWAY_MERCHANT_ID;
+    const raw = req_time + merchant_id + tran_id + amount + status;
+    const calculatedHash = signPayWay(raw);
+    if (calculatedHash !== hash) {
+        console.warn(`[ABA Webhook] Signature verification failed. Calculated: ${calculatedHash}, Received: ${hash}`);
+        return res.status(401).json({ error: "Invalid signature" });
     }
 
     const payment = await payments.findOne({
@@ -737,15 +721,15 @@ const handlePaymentWebhook = async (req, res) => {
         return res.status(200).send("OK");
     }
 
-    const req_time = getReqTime();
-    const merchant_id = process.env.ABA_PAYWAY_MERCHANT_ID;
-    const hash = buildCheckTransactionHash({ req_time, merchant_id, tran_id });
+    const checkReqTime = getReqTime();
+    const checkMerchantId = process.env.ABA_PAYWAY_MERCHANT_ID;
+    const checkHash = buildCheckTransactionHash({ req_time: checkReqTime, merchant_id: checkMerchantId, tran_id });
 
     const payload = {
-        req_time,
-        merchant_id,
+        req_time: checkReqTime,
+        merchant_id: checkMerchantId,
         tran_id,
-        hash
+        hash: checkHash
     };
 
     const paywayUrl = `${process.env.ABA_PAYWAY_BASE_URL}/api/payment-gateway/v1/payments/check-transaction-2`;
@@ -834,17 +818,19 @@ const handlePaymentWebhook = async (req, res) => {
                     notificationId = notification.id;
 
                     // Send email receipt to student
-                    if (user && user.email) {
-                        try {
-                            await sendEmail(
-                                user.email,
-                                `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                getStudentPurchaseReceiptEmail(user.fullName, payment, course)
-                            );
-                        } catch (emailErr) {
-                            console.error("Failed to send student receipt email:", emailErr.message);
+                    transaction.afterCommit(async () => {
+                        if (user && user.email) {
+                            try {
+                                await sendEmail(
+                                    user.email,
+                                    `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
+                                    getStudentPurchaseReceiptEmail(user.fullName, payment, course)
+                                );
+                            } catch (emailErr) {
+                                console.error("Failed to send student receipt email:", emailErr.message);
+                            }
                         }
-                    }
+                    });
                 });
 
                 if (notificationId) {
@@ -943,9 +929,65 @@ const createPaymentIntent = async (req, res) => {
     }
 };
 
+const handleStripeWebhook = async (req, res) => {
+    const sig = req.headers['stripe-signature'];
+    const endpointSecret = process.env.STRIPE_WEBHOOK_SECRET;
+
+    if (!endpointSecret) {
+        console.error("[Stripe Webhook] Missing STRIPE_WEBHOOK_SECRET environment variable.");
+        return res.status(500).json({ error: "Webhook secret not configured" });
+    }
+
+    const stripe = require('stripe')(process.env.STRIPE_SECRET_KEY);
+    let event;
+
+    try {
+        event = stripe.webhooks.constructEvent(req.rawBody, sig, endpointSecret);
+    } catch (err) {
+        console.error(`[Stripe Webhook] Signature verification failed: ${err.message}`);
+        return res.status(400).send(`Webhook Error: ${err.message}`);
+    }
+
+    const session = event.data.object;
+
+    if (event.type === 'checkout.session.completed') {
+        const stripeId = session.id;
+        const paymentIntentId = session.payment_intent;
+        const stripeAmount = session.amount_total ? (session.amount_total / 100) : 0;
+        const stripeMetadata = session.metadata || {};
+        const paidAt = new Date();
+
+        if (session.payment_status === 'paid') {
+            try {
+                await processStripeEnrollment(stripeId, paymentIntentId, stripeAmount, stripeMetadata, paidAt);
+                console.log(`[Stripe Webhook] Successfully processed completion for checkout session: ${stripeId}`);
+            } catch (err) {
+                console.error(`[Stripe Webhook] Failed to process checkout session: ${err.message}`);
+                return res.status(500).json({ error: "Internal processing error" });
+            }
+        }
+    } else if (event.type === 'payment_intent.succeeded') {
+        const stripeId = session.id;
+        const stripeAmount = session.amount ? (session.amount / 100) : 0;
+        const stripeMetadata = session.metadata || {};
+        const paidAt = new Date(session.created * 1000);
+
+        try {
+            await processStripeEnrollment(stripeId, null, stripeAmount, stripeMetadata, paidAt);
+            console.log(`[Stripe Webhook] Successfully processed payment intent: ${stripeId}`);
+        } catch (err) {
+            console.error(`[Stripe Webhook] Failed to process payment intent: ${err.message}`);
+            return res.status(500).json({ error: "Internal processing error" });
+        }
+    }
+
+    res.status(200).json({ received: true });
+};
+
 module.exports = {
     createPayment,
     checkoutTransactions,
     handlePaymentWebhook,
-    createPaymentIntent
+    createPaymentIntent,
+    handleStripeWebhook
 };

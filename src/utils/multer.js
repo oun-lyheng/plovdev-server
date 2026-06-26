@@ -1,6 +1,23 @@
-const multer = require('multer')
+const multer = require('multer');
+const fs = require('fs');
+const path = require('path');
 
-const storage = multer.memoryStorage()  // store file in memory as buffer
+const storage = multer.memoryStorage(); // store file in memory as buffer (for small profile/thumbnail images)
+
+// Store video files on disk to prevent V8 out-of-memory errors
+const videoDiskStorage = multer.diskStorage({
+  destination: (req, file, cb) => {
+    const dir = path.join(__dirname, '../../temp_uploads');
+    if (!fs.existsSync(dir)) {
+      fs.mkdirSync(dir, { recursive: true });
+    }
+    cb(null, dir);
+  },
+  filename: (req, file, cb) => {
+    const uniqueSuffix = Date.now() + '-' + Math.round(Math.random() * 1e9);
+    cb(null, file.fieldname + '-' + uniqueSuffix + path.extname(file.originalname));
+  }
+});
 
 // UPLOAD IMAGE TO PROFILE
 const uploadToProfile = multer({
@@ -34,7 +51,7 @@ const uploadToThumbnail = multer({
 
 // UPLOAD VIDEO
 const uploadToVideo = multer({
-  storage,
+  storage: videoDiskStorage,
   limits: {
     fileSize: 500 * 1024 * 1024  // 500MB 
   },
@@ -56,7 +73,7 @@ const videoFields = Array.from({ length: VIDEO_FIELD_LIMIT }, (_, i) => ({
 }));
 
 const uploadCourseBundle = multer({
-  storage,
+  storage: videoDiskStorage,
   limits: {
     fileSize: 500 * 1024 * 1024, // 500MB per file
     files: VIDEO_FIELD_LIMIT + 1, // videos + 1 thumbnail

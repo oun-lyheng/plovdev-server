@@ -5,6 +5,16 @@ const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const validator = require("validator");
 const crypto = require("crypto");
+const Redis = require("ioredis");
+
+let redisClient = null;
+if (process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL);
+  } catch (err) {
+    console.error("[Auth Controller] Redis connection failed:", err.message);
+  }
+}
 
 const { generateUsername, generateOtp } = require("../utils/generateForUser");
 const sendEmail = require("../utils/sendEmail");
@@ -19,19 +29,7 @@ const { Op } = require("sequelize");
  */
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
 
-/**
- * Milliseconds for the refresh token lifetime — driven entirely by the env var
- * so changing JWT_REFRESH_EXPIRES_IN is the single source of truth.
- * Supports: Xs, Xm, Xh, Xd  (e.g. "5m", "7d", "2h")
- */
-const parseRefreshMs = () => {
-  const val = process.env.JWT_REFRESH_EXPIRES_IN ?? "7d";
-  const num = parseInt(val, 10);
-  const unit = val.replace(/[0-9]/g, "").toLowerCase();
-  const multipliers = { s: 1000, m: 60_000, h: 3_600_000, d: 86_400_000 };
-  return num * (multipliers[unit] ?? 86_400_000);
-};
-const REFRESH_TOKEN_MS = parseRefreshMs();
+const { REFRESH_TOKEN_MS } = require("../config/tokenConfig");
 
 /**
  * Issue a pair of signed tokens (access + refresh).
@@ -240,6 +238,29 @@ const logout = async (req, res) => {
 
     if (!deleted) {
       return res.status(404).json({ message: "Token not found or already revoked!" });
+    }
+
+    // Extract access token to blacklist it
+    let token = null;
+    const authHeader = req.headers["authorization"];
+    if (authHeader) {
+      token = authHeader.split(" ")[1];
+    } else if (req.cookies && req.cookies.accessToken) {
+      token = req.cookies.accessToken;
+    }
+
+    if (token) {
+      try {
+        const decoded = jwt.decode(token);
+        if (decoded && decoded.exp) {
+          const remainingSeconds = decoded.exp - Math.floor(Date.now() / 1000);
+          if (remainingSeconds > 0 && redisClient) {
+            await redisClient.set(`blacklist:${token}`, "1", "EX", remainingSeconds);
+          }
+        }
+      } catch (err) {
+        console.error("[Logout] Failed to blacklist token:", err.message);
+      }
     }
 
     res.clearCookie("refreshToken", {
@@ -636,6 +657,7 @@ const withdraw = async (req, res) => {
   try {
     const userId = req.user.id;
     const { password, reason, feedback } = req.body;
+    const deletionTasks = [];
 
     const user = await Users.findByPk(userId);
     if (!user) {
@@ -709,17 +731,14 @@ const withdraw = async (req, res) => {
                 await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
               }
 
-              // Asynchronously clean up B2/Cloudinary video files
+              // Collect B2/Cloudinary video files for cleanup after commit
               for (const lesson of lessons) {
                 if (lesson.videoPublicId) {
-                  const videoUrl = lesson.videoUrl;
-                  const videoPublicId = lesson.videoPublicId;
-                  setImmediate(async () => {
-                    try {
-                      await deleteVideoAsset(videoUrl, videoPublicId);
-                    } catch (err) {
-                      console.error(`[Cleanup] B2/Cloudinary video delete failed for lesson ${lesson.id}:`, err.message);
-                    }
+                  deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId,
+                    lessonId: lesson.id
                   });
                 }
               }
@@ -747,21 +766,42 @@ const withdraw = async (req, res) => {
           if (db.Certificate) await db.Certificate.destroy({ where: { courseId: course.id }, transaction: t });
           if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: course.id }, transaction: t });
 
-          // Asynchronously delete thumbnail
+          // Collect thumbnail for cleanup after commit
           if (course.thumbnailPublicId) {
-            const thumbId = course.thumbnailPublicId;
-            setImmediate(async () => {
-              try {
-                await cloudinary.uploader.destroy(thumbId);
-              } catch (err) {
-                console.error("[Cleanup] Cloudinary thumbnail delete failed:", err.message);
-              }
+            deletionTasks.push({
+              type: 'thumbnail',
+              publicId: course.thumbnailPublicId
             });
           }
 
           await course.destroy({ transaction: t });
         }
       }
+
+      // ── Recruiter: handle job listings ────────────────────────────────────────
+      // Jobs with existing candidate applications are orphaned (kept for candidates).
+      // Jobs with no applications are hard-deleted along with their favorites.
+      if (db.JobListing) {
+        const jobListings = await db.JobListing.findAll({ where: { userId }, transaction: t });
+        for (const job of jobListings) {
+          const hasApplications = db.JobApplication
+            ? await db.JobApplication.count({ where: { jobId: job.id }, transaction: t })
+            : 0;
+
+          if (hasApplications > 0) {
+            // Keep the listing so candidates' applications are not lost — just orphan it
+            await job.update({ userId: null, status: 'rejected' }, { transaction: t });
+          } else {
+            // No applications — safe to hard-delete with all its favorites
+            await db.FavoriteJob.destroy({ where: { jobId: job.id }, transaction: t });
+            if (db.JobCloseFeedback) await db.JobCloseFeedback.destroy({ where: { jobId: job.id }, transaction: t });
+            await job.destroy({ transaction: t });
+          }
+        }
+      }
+
+      // ── Recruiter: destroy job applications submitted by this user as a candidate
+      if (db.JobApplication) await db.JobApplication.destroy({ where: { userId }, transaction: t });
 
       await db.user_profiles.destroy({ where: { userId }, transaction: t });
       await db.OtpCode.destroy({ where: { userId }, transaction: t });
@@ -771,7 +811,7 @@ const withdraw = async (req, res) => {
       await db.course_progress.destroy({ where: { userId }, transaction: t });
       await db.payments.update({ userId: null }, { where: { userId }, transaction: t });
       await db.Review.destroy({ where: { userId }, transaction: t });
-      await db.FavoriteJob.destroy({ where: { userId }, transaction: t });
+      await db.FavoriteJob.destroy({ where: { userId }, transaction: t }); // favorite jobs the user bookmarked
       await db.Wishlist.destroy({ where: { userId }, transaction: t });
       await db.QaReply.destroy({ where: { userId }, transaction: t });
       await db.QaPost.destroy({ where: { userId }, transaction: t });
@@ -781,6 +821,22 @@ const withdraw = async (req, res) => {
       if (db.TeacherPayout) await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
 
       await db.Users.destroy({ where: { id: userId }, transaction: t });
+
+      t.afterCommit(() => {
+        deletionTasks.forEach(task => {
+          setImmediate(async () => {
+            try {
+              if (task.type === 'video') {
+                await deleteVideoAsset(task.url, task.publicId);
+              } else if (task.type === 'thumbnail') {
+                await cloudinary.uploader.destroy(task.publicId);
+              }
+            } catch (err) {
+              console.error(`[Cleanup] Withdraw: Failed to delete asset:`, err.message);
+            }
+          });
+        });
+      });
     });
 
     res.clearCookie("refreshToken", {

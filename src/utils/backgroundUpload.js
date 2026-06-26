@@ -89,7 +89,7 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
       await updateJob("processing", progressBefore, stepLabel);
 
       try {
-        const result = await uploadVideoToCloudinary(task.buffer, {
+        const result = await uploadVideoToCloudinary(task.filePath, {
           folder: "plovdev/videos",
           resource_type: "video",
           transformation: [
@@ -108,7 +108,7 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
         );
 
         // Track successfully uploaded video asset for cleanup if a subsequent task fails
-        uploadedVideos.push({ url: result.secure_url, publicId: result.public_id });
+        uploadedVideos.push({ lessonId: task.lessonId, url: result.secure_url, publicId: result.public_id });
 
         completedSteps += 1;
         const progressAfter = totalSteps > 0
@@ -117,6 +117,20 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
         await updateJob("processing", Math.min(progressAfter, 95), `Video uploaded: "${task.title}"`);
       } catch (videoErr) {
         console.error(`[BackgroundUpload] Video upload failed for lesson ${task.lessonId}:`, videoErr.message);
+
+        // Clean up remaining un-uploaded video files from local disk to prevent leaks
+        const fs = require("fs");
+        for (let j = i; j < videoTasks.length; j++) {
+          const remainingTask = videoTasks[j];
+          if (remainingTask.filePath && fs.existsSync(remainingTask.filePath)) {
+            try {
+              fs.unlinkSync(remainingTask.filePath);
+              console.log(`[BackgroundUpload] Cleaned up aborted temp video file: ${remainingTask.filePath}`);
+            } catch (unlinkErr) {
+              console.error(`[BackgroundUpload] Failed to delete aborted temp video file ${remainingTask.filePath}:`, unlinkErr.message);
+            }
+          }
+        }
 
         // ── ROLLBACK: Delete thumbnail from Cloudinary if it was uploaded ───
         if (uploadedThumbnailPublicId) {
@@ -138,6 +152,12 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
           try {
             await deleteVideoAsset(uploadedVideo.url, uploadedVideo.publicId);
             console.log(`[BackgroundUpload] Rolled back video asset: ${uploadedVideo.publicId}`);
+            
+            // Also reset DB fields so database doesn't point to deleted files
+            await lessons.update(
+              { videoUrl: null, videoPublicId: null, duration_secs: 0 },
+              { where: { id: uploadedVideo.lessonId } }
+            );
           } catch (rollbackVideoErr) {
             console.error(`[BackgroundUpload] Video asset rollback failed for ${uploadedVideo.publicId}:`, rollbackVideoErr.message);
           }

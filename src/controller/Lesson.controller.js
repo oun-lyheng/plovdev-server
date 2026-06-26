@@ -33,7 +33,8 @@ const createLesson = async (req, res) => {
     let duration_secs = req.body.duration_secs ? parseInt(req.body.duration_secs) : 0;
 
     if (req.file) {
-      const result = await uploadVideoToCloudinary(req.file.buffer, {
+      const fileData = req.file.path || req.file.buffer;
+      const result = await uploadVideoToCloudinary(fileData, {
         folder: 'plovdev/videos',
         resource_type: 'video',
         transformation: [
@@ -119,7 +120,8 @@ const updateLesson = async (req, res) => {
       if (lesson.videoPublicId) {
         await deleteVideoAsset(lesson.videoUrl, lesson.videoPublicId);
       }
-      const result = await uploadVideoToCloudinary(req.file.buffer, {
+      const fileData = req.file.path || req.file.buffer;
+      const result = await uploadVideoToCloudinary(fileData, {
         folder: 'plovdev/videos',
         resource_type: 'video' ,
         transformation: [
