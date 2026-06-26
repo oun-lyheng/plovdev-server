@@ -1455,13 +1455,13 @@ const createCourseAsync = async (req, res) => {
           is_free_preview: lessMeta.is_free_preview === true || lessMeta.is_free_preview === "true",
           position: j + 1,
           sectionId: section.id,
-          videoUrl: null,
-          videoPublicId: null,
+          videoUrl: lessMeta.videoUrl || null,
+          videoPublicId: lessMeta.videoPublicId || null,
           duration_secs: lessMeta.duration_secs ? parseInt(lessMeta.duration_secs) : 0,
         });
 
-        // If this lesson has a video, register it for the background worker
-        if (lessMeta.hasVideo && lessMeta.videoIndex !== null && lessMeta.videoIndex !== undefined) {
+        // If this lesson has a video file, and has not been pre-uploaded, register it for the background worker
+        if (lessMeta.hasVideo && !lessMeta.videoUrl && lessMeta.videoIndex !== null && lessMeta.videoIndex !== undefined) {
           const videoKey = `video_${lessMeta.videoIndex}`;
           const videoFile = req.files?.[videoKey]?.[0];
           if (videoFile) {
@@ -1514,7 +1514,23 @@ const createCourseAsync = async (req, res) => {
     });
 
     // ── Launch background worker after response is flushed ───────────────────
-    const thumbnailBuffer = req.files?.thumbnail?.[0]?.buffer || null;
+    const thumbnailFile = req.files?.thumbnail?.[0];
+    let thumbnailBuffer = null;
+    if (thumbnailFile) {
+      if (thumbnailFile.buffer) {
+        thumbnailBuffer = thumbnailFile.buffer;
+      } else if (thumbnailFile.path) {
+        try {
+          const fs = require("fs");
+          thumbnailBuffer = fs.readFileSync(thumbnailFile.path);
+          fs.unlink(thumbnailFile.path, (err) => {
+            if (err) console.error("[createCourseAsync] Failed to delete temp thumbnail file:", err.message);
+          });
+        } catch (err) {
+          console.error("[createCourseAsync] Failed to read thumbnail file from disk:", err.message);
+        }
+      }
+    }
     const io = req.io;
 
     setImmediate(() => {

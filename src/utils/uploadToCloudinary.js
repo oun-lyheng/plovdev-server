@@ -205,20 +205,12 @@ function uploadToCloudinaryInner(filePathOrBuffer, options = {}) {
 
 // Balancer entry point
 function uploadVideoToCloudinary(filePathOrBuffer, options = {}) {
-  let fileSize = 0;
-  if (typeof filePathOrBuffer === 'string') {
-    fileSize = fs.statSync(filePathOrBuffer).size;
-  } else {
-    fileSize = filePathOrBuffer.length;
-  }
-  const B2_THRESHOLD = 15 * 1024 * 1024; // 15 MB threshold for routing to B2
-
-  if (fileSize >= B2_THRESHOLD && isB2Configured()) {
-    console.log(`[Video Balancer] File size (${(fileSize / (1024 * 1024)).toFixed(2)} MB) >= 15 MB and B2 is configured. Routing to Backblaze B2...`);
+  if (isB2Configured()) {
+    console.log(`[Video Balancer] B2 is configured. Routing upload to Backblaze B2...`);
     return uploadToB2(filePathOrBuffer, options);
   }
 
-  console.log(`[Video Balancer] Routing upload to Cloudinary (Size: ${(fileSize / (1024 * 1024)).toFixed(2)} MB)...`);
+  console.log(`[Video Balancer] B2 is not configured. Routing upload to Cloudinary...`);
   return uploadToCloudinaryInner(filePathOrBuffer, options);
 }
 
