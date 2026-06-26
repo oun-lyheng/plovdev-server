@@ -43,8 +43,14 @@ if (pubClient) {
 }
 
 const initSocket = (server) => {
+  const frontendUrl = process.env.FRONTEND_URL;
+  const wwwFrontendUrl = frontendUrl 
+    ? (frontendUrl.includes('://www.') ? frontendUrl.replace('://www.', '://') : frontendUrl.replace('://', '://www.')) 
+    : null;
+
   const allowedOrigins = [
-    process.env.FRONTEND_URL,
+    frontendUrl,
+    wwwFrontendUrl,
     process.env.NGROK_URL,
     "http://localhost:5173",
     "http://127.0.0.1:5173",
@@ -57,9 +63,12 @@ const initSocket = (server) => {
       origin: (origin, callback) => {
         if (!origin) return callback(null, true);
         const normalizedOrigin = origin.trim().replace(/\/$/, "");
-        if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev')) {
+        if (allowedOrigins.includes(normalizedOrigin) || 
+            normalizedOrigin.endsWith('.ngrok-free.dev') || 
+            normalizedOrigin.endsWith('.vercel.app')) {
           callback(null, true);
         } else {
+          console.warn(`[Socket.io] Connection from origin ${origin} blocked by CORS`);
           callback(new Error('Not allowed by CORS'));
         }
       },
