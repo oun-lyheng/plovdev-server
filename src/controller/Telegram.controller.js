@@ -1,9 +1,9 @@
 const { TelegramSupportSession } = require('../models')
 
 /**
- * Sends a text message to a specific Telegram Chat ID, with optional reply keyboard markup.
+ * Sends a text message to a specific Telegram Chat ID, with optional reply keyboard markup and message thread ID.
  */
-const sendTelegramMessage = async (chatId, text, keyboard = null) => {
+const sendTelegramMessage = async (chatId, text, keyboard = null, messageThreadId = null) => {
   const token = process.env.TELEGRAM_BOT_TOKEN
   if (!token) {
     console.error('[Telegram] TELEGRAM_BOT_TOKEN is missing in environment variables.')
@@ -20,6 +20,9 @@ const sendTelegramMessage = async (chatId, text, keyboard = null) => {
 
   if (keyboard) {
     bodyData.reply_markup = keyboard
+  }
+  if (messageThreadId) {
+    bodyData.message_thread_id = messageThreadId
   }
 
   try {
@@ -40,9 +43,29 @@ const sendTelegramMessage = async (chatId, text, keyboard = null) => {
 }
 
 /**
- * Forwards a message natively to the Admin Group
+ * Creates a forum topic thread in the admin group
  */
-const forwardTelegramMessage = async (fromChatId, messageId) => {
+const createTelegramForumTopic = async (chatId, name) => {
+  const token = process.env.TELEGRAM_BOT_TOKEN
+  if (!token) return null
+  const url = `https://api.telegram.org/bot${token}/createForumTopic`
+  try {
+    const response = await fetch(url, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, name: name })
+    })
+    const data = await response.json()
+    return data
+  } catch (error) {
+    console.error('[Telegram Create Topic Error]', error.message)
+  }
+}
+
+/**
+ * Forwards a message natively to the Admin Group (supports thread topics)
+ */
+const forwardTelegramMessage = async (fromChatId, messageId, messageThreadId = null) => {
   const token = process.env.TELEGRAM_BOT_TOKEN
   const adminGroupId = process.env.TELEGRAM_ADMIN_GROUP_ID
 
@@ -52,15 +75,20 @@ const forwardTelegramMessage = async (fromChatId, messageId) => {
   }
 
   const url = `https://api.telegram.org/bot${token}/forwardMessage`
+  const body = {
+    chat_id: adminGroupId,
+    from_chat_id: fromChatId,
+    message_id: messageId
+  }
+  if (messageThreadId) {
+    body.message_thread_id = messageThreadId
+  }
+
   try {
     const response = await fetch(url, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        chat_id: adminGroupId,
-        from_chat_id: fromChatId,
-        message_id: messageId
-      })
+      body: JSON.stringify(body)
     })
 
     const data = await response.json()
@@ -97,28 +125,71 @@ const handleTelegramWebhook = async (req, res) => {
     const text = message.text ? message.text.trim() : null
     const adminGroupId = process.env.TELEGRAM_ADMIN_GROUP_ID ? process.env.TELEGRAM_ADMIN_GROUP_ID.toString().trim() : null
 
+    // Filter out Telegram forum system actions to prevent spamming warnings in group
+    const isSystemAction = !!(
+      message.pinned_message || 
+      message.new_chat_title || 
+      message.new_chat_photo || 
+      message.delete_chat_photo || 
+      message.group_chat_created || 
+      message.supergroup_chat_created || 
+      message.channel_chat_created || 
+      message.migrate_to_chat_id || 
+      message.migrate_from_chat_id || 
+      message.forum_topic_created || 
+      message.forum_topic_edited || 
+      message.forum_topic_closed || 
+      message.forum_topic_reopened
+    )
+
+    if (isSystemAction) return
+
     // ────────────────────────────────────────────────────────────────────────
     // CASE A: MESSAGE FROM ADMIN GROUP (Admin replying to a support request)
     // ────────────────────────────────────────────────────────────────────────
     if (adminGroupId && chatId === adminGroupId) {
       const replyTo = message.reply_to_message
-      if (!replyTo) return // Ignore normal conversations inside the group
+      const threadId = message.message_thread_id ? message.message_thread_id.toString() : null
 
-      const replyToMessageId = replyTo.message_id.toString()
+      // Check for /close command inside a forum topic
+      if (threadId && text && text.toLowerCase() === '/close') {
+        const session = await TelegramSupportSession.findOne({
+          where: { message_thread_id: threadId, is_active: true }
+        })
+        if (session) {
+          session.is_active = false
+          await session.save()
+          
+          await sendTelegramMessage(adminGroupId, `🔒 *Support Session Closed.* Future messages from this user will open a new topic.`, null, threadId)
+          await sendTelegramMessage(session.user_chat_id, `🔒 *This support session has been closed by the agent.* If you need further help, feel free to send another message here to open a new ticket!`)
+          console.log(`[Telegram Bot] Closed support session for user ${session.user_chat_id}`)
+        }
+        return
+      }
 
-      // Find if this group message mapped to any customer support session
-      const session = await TelegramSupportSession.findOne({
-        where: { admin_message_id: replyToMessageId }
-      })
+      // Find session mapping
+      let session = null
+      if (threadId) {
+        session = await TelegramSupportSession.findOne({
+          where: { message_thread_id: threadId, is_active: true }
+        })
+      }
+
+      // Fallback: Check if replying directly to a native forwarded message
+      if (!session && replyTo) {
+        const replyToMessageId = replyTo.message_id.toString()
+        session = await TelegramSupportSession.findOne({
+          where: { admin_message_id: replyToMessageId }
+        })
+      }
 
       if (session) {
         if (!text) {
-          // Send a fallback if admin sent something other than text (like a sticker/media)
-          await sendTelegramMessage(chatId, '⚠️ *Warning:* Currently, only text replies are forwarded to the user.')
+          await sendTelegramMessage(chatId, '⚠️ *Warning:* Currently, only text replies are forwarded to the user.', null, threadId)
           return
         }
 
-        // Forward the reply back to the user
+        // Forward reply back to user
         await sendTelegramMessage(session.user_chat_id, `💬 *Reply from Support:*\n\n${text}`)
         console.log(`[Telegram Bot] Routed reply to user ${session.user_chat_id}`)
       }
@@ -166,21 +237,58 @@ const handleTelegramWebhook = async (req, res) => {
       return
     }
 
-    // 5. Forward regular user messages to the Admin Group
-    console.log(`[Telegram Bot] Received support message from user ${chatId}, forwarding to admin group...`)
+    // 5. Forward regular user messages to the Admin Group (creating/using threads)
+    console.log(`[Telegram Bot] Received support message from user ${chatId}, routing to admin group thread...`)
     
-    const forwardResult = await forwardTelegramMessage(chatId, messageId)
+    let session = await TelegramSupportSession.findOne({
+      where: { user_chat_id: chatId, is_active: true },
+      order: [['createdAt', 'DESC']]
+    })
+
+    let messageThreadId = null
+
+    if (session && session.message_thread_id) {
+      messageThreadId = session.message_thread_id
+    } else if (adminGroupId) {
+      // Create new forum topic for the user session
+      const userFirstName = message.from?.first_name || 'Guest'
+      const userLastName = message.from?.last_name || ''
+      const userFullName = `${userFirstName} ${userLastName}`.trim()
+      const topicName = `Support: ${userFullName} (${chatId})`
+
+      console.log(`[Telegram Bot] Creating new forum topic "${topicName}"...`)
+      const topicResult = await createTelegramForumTopic(adminGroupId, topicName)
+
+      if (topicResult && topicResult.ok) {
+        messageThreadId = topicResult.result.message_thread_id.toString()
+        console.log(`[Telegram Bot] Created topic thread ID: ${messageThreadId}`)
+
+        // Send a session welcome block inside the newly created thread
+        await sendTelegramMessage(
+          adminGroupId,
+          `🏁 *New Support Session Started*\n👤 *User:* ${userFullName}\n🆔 *Chat ID:* \`${chatId}\`\n\n_Type any message in this topic to reply directly to the user._\n_Type \`/close\` to close this session._`,
+          null,
+          messageThreadId
+        )
+      } else {
+        console.error('[Telegram Bot] Failed to create forum topic:', topicResult)
+      }
+    }
+
+    const forwardResult = await forwardTelegramMessage(chatId, messageId, messageThreadId)
 
     if (forwardResult && forwardResult.ok) {
       const adminMessageId = forwardResult.result.message_id.toString()
 
-      // Save mapping to database
+      // Track mapping in database
       await TelegramSupportSession.create({
         user_chat_id: chatId,
-        admin_message_id: adminMessageId
+        admin_message_id: adminMessageId,
+        message_thread_id: messageThreadId,
+        is_active: true
       })
 
-      // Send confirmation to the user
+      // Send confirmation to user
       await sendTelegramMessage(chatId, `✅ *Your message has been received by support.* An agent will reply to you right here in this chat shortly.`, supportMenuKeyboard)
     } else {
       console.error('[Telegram Bot] Failed to forward message to group:', forwardResult)
