@@ -58,6 +58,8 @@ const toggleLessonProgress = async (req, res) => {
 
   // Count lessons the user has completed in this course
   const completedLessons = await LessonProgress.count({
+    distinct: true,
+    col: 'lessonId',
     where: {
       userId,
       is_complete: true,
