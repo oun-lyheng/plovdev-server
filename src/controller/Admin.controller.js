@@ -6,6 +6,7 @@ const AppError = require('../utils/appError');
 const sendEmail = require('../utils/sendEmail');
 const { getPayoutReceiptEmail } = require('../utils/emailTemplates');
 const { uploadBufferImageToCloudinary } = require('../utils/uploadToCloudinary');
+const { isUserOnline, getOnlineUsers } = require('../utils/socket');
 
 // Approve Job Listing
 const approveJob = async (req, res) => {
@@ -47,21 +48,32 @@ const getDashboardStats = async (req, res) => {
     const totalUsers = await Users.count();
     const totalCourses = await courses.count();
     
-    // Total Students = Users with role 'user' who have NOT created any courses
+    // Total Students = Users with role 'user' who are not verified, not course creators, and not pending instructors
     const totalStudents = await Users.count({
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             }
         }
     });
 
-    // Total Instructors = Users who have created courses (teacherId in courses table)
+    // Total Instructors = Users who are verified in profiles OR have created courses
     const totalInstructors = await Users.count({
         where: {
+            role: 'user',
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                )`)
             }
         }
     });
@@ -70,6 +82,64 @@ const getDashboardStats = async (req, res) => {
     const totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
     
     const openJobs = await JobListing.count({ where: { status: 'published' } });
+    const retiredCourses = await courses.count({ where: { status: 'retired' } });
+
+    // Calculate monthly revenue for the last 6 months dynamically
+    const last6Months = [];
+    for (let i = 5; i >= 0; i--) {
+        const d = new Date();
+        d.setDate(1); // Set to 1st of month to avoid month-end overflow bugs (e.g. May 31st to February)
+        d.setMonth(d.getMonth() - i);
+        const year = d.getFullYear();
+        const month = d.getMonth(); // 0-indexed
+        
+        const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+        last6Months.push({
+            month: monthNames[month],
+            year: year,
+            monthNum: month + 1, // 1-indexed
+            val: 0
+        });
+    }
+
+    const startDate = new Date(last6Months[0].year, last6Months[0].monthNum - 1, 1);
+
+    const monthlyStats = await payments.findAll({
+        where: {
+            status: 'APPROVED',
+            [Op.or]: [
+                { paid_at: { [Op.gte]: startDate } },
+                {
+                    paid_at: null,
+                    createdAt: { [Op.gte]: startDate }
+                }
+            ]
+        },
+        attributes: [
+            [sequelize.literal('COALESCE(EXTRACT(YEAR FROM COALESCE("paid_at", "createdAt")), 0)'), 'year'],
+            [sequelize.literal('COALESCE(EXTRACT(MONTH FROM COALESCE("paid_at", "createdAt")), 0)'), 'month'],
+            [sequelize.fn('SUM', sequelize.col('amount')), 'total']
+        ],
+        group: [
+            sequelize.literal('COALESCE(EXTRACT(YEAR FROM COALESCE("paid_at", "createdAt")), 0)'),
+            sequelize.literal('COALESCE(EXTRACT(MONTH FROM COALESCE("paid_at", "createdAt")), 0)')
+        ],
+        raw: true
+    });
+
+    monthlyStats.forEach(stat => {
+        const pYear = parseInt(stat.year, 10);
+        const pMonth = parseInt(stat.month, 10);
+        const target = last6Months.find(m => m.year === pYear && m.monthNum === pMonth);
+        if (target) {
+            target.val = parseFloat(stat.total || 0);
+        }
+    });
+
+    const revenueTrend = last6Months.map(m => ({
+        month: m.month,
+        val: m.val
+    }));
 
     // 2. Fetch Lists (Top Courses, Top Instructors, Top Students)
     const topCourses = await courses.findAll({
@@ -90,7 +160,11 @@ const getDashboardStats = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                )`)
             }
         },
         attributes: [
@@ -119,7 +193,13 @@ const getDashboardStats = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             }
         },
         attributes: [
@@ -149,6 +229,48 @@ const getDashboardStats = async (req, res) => {
         subQuery: false
     });
 
+    const pendingJobs = await JobListing.findAll({
+        where: { status: 'pending review' },
+        attributes: ['id', 'title', 'company_name', 'createdAt', 'updatedAt']
+    });
+
+    const pendingCourses = await courses.findAll({
+        where: { status: 'pending review' },
+        attributes: ['id', 'title_en', 'createdAt']
+    });
+
+    const pendingPayouts = await TeacherPayout.findAll({
+        where: { status: 'PENDING' },
+        attributes: ['id', 'netPayout', 'createdAt'],
+        include: [{ model: Users, as: 'teacher', attributes: ['fullName'] }]
+    });
+
+    const todayISO = new Date().toISOString();
+
+    const pendingEvents = [
+        ...pendingJobs.map(job => ({
+            id: `job-${job.id}`,
+            type: 'job',
+            title: `Job Approval: ${job.title} (${job.company_name})`,
+            date: todayISO,
+            submittedAt: job.updatedAt || job.createdAt
+        })),
+        ...pendingCourses.map(course => ({
+            id: `course-${course.id}`,
+            type: 'course',
+            title: `Course Review: ${course.title_en}`,
+            date: todayISO,
+            submittedAt: course.createdAt
+        })),
+        ...pendingPayouts.map(payout => ({
+            id: `payout-${payout.id}`,
+            type: 'payout',
+            title: `Payout Request: $${parseFloat(payout.netPayout || 0).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 })} (${payout.teacher?.fullName || 'Unknown'})`,
+            date: todayISO,
+            submittedAt: payout.createdAt
+        }))
+    ];
+
     res.status(200).json({
         status: 'success',
         message: 'Dashboard metrics and lists retrieved successfully',
@@ -159,13 +281,16 @@ const getDashboardStats = async (req, res) => {
                 totalStudents,
                 totalInstructors,
                 totalRevenue,
-                openJobs
+                openJobs,
+                revenueTrend,
+                retiredCourses
             },
             lists: {
                 topCourses,
                 topInstructors,
                 topStudents
-            }
+            },
+            pendingEvents
         }
     });
 };
@@ -175,12 +300,20 @@ const getAdminUsers = async (req, res) => {
     const { page = 1, limit = 10, search, role, status } = req.query;
     const offset = (page - 1) * limit;
 
+    // Fetch online users list once asynchronously
+    const onlineUserIds = await getOnlineUsers();
+
     // 1. Calculate stats for the top cards
     const totalUsers = await Users.count();
     const totalInstructors = await Users.count({
         where: {
+            role: 'user',
             id: {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.in]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                )`)
             }
         }
     });
@@ -188,7 +321,13 @@ const getAdminUsers = async (req, res) => {
         where: {
             role: 'user',
             id: {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
             }
         }
     });
@@ -204,9 +343,17 @@ const getAdminUsers = async (req, res) => {
         ];
     }
 
+    const idConditions = [];
+
     if (status) {
         if (status === 'active') {
             whereClause.is_blocked = false;
+            idConditions.push({ [Op.in]: onlineUserIds.length > 0 ? onlineUserIds : [''] });
+        } else if (status === 'inactive') {
+            whereClause.is_blocked = false;
+            if (onlineUserIds.length > 0) {
+                idConditions.push({ [Op.notIn]: onlineUserIds });
+            }
         } else if (status === 'blocked') {
             whereClause.is_blocked = true;
         }
@@ -216,15 +363,34 @@ const getAdminUsers = async (req, res) => {
         if (role === 'admin') {
             whereClause.role = 'admin';
         } else if (role === 'instructor') {
-            whereClause.id = {
-                [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
-            };
+            whereClause.role = 'user';
+            idConditions.push(
+                { [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true UNION SELECT "teacherId" FROM "courses")') },
+                { [Op.notIn]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)') }
+            );
+        } else if (role === 'pending_instructor') {
+            whereClause.role = 'user';
+            idConditions.push({
+                [Op.in]: sequelize.literal('(SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false)')
+            });
         } else if (role === 'student') {
             whereClause.role = 'user';
-            whereClause.id = {
-                [Op.notIn]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
-            };
+            idConditions.push({
+                [Op.notIn]: sequelize.literal(`(
+                    SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+                    UNION
+                    SELECT "teacherId" FROM "courses"
+                    UNION
+                    SELECT "userId" FROM "user_profiles" WHERE "accountNumber" IS NOT NULL AND "is_verified" = false
+                )`)
+            });
         }
+    }
+
+    if (idConditions.length > 0) {
+        whereClause.id = {
+            [Op.and]: idConditions
+        };
     }
 
     const { count, rows: allUsers } = await Users.findAndCountAll({
@@ -237,7 +403,7 @@ const getAdminUsers = async (req, res) => {
             {
                 model: user_profiles,
                 as: 'userProfile',
-                attributes: ['id', 'profileUrl']
+                attributes: ['id', 'profileUrl', 'is_verified', 'accountNumber', 'payoutAccount', 'accountName', 'khqr_url']
             }
         ]
     });
@@ -250,12 +416,14 @@ const getAdminUsers = async (req, res) => {
     });
     const teacherIdsSet = new Set(teacherCourses.map(c => c.teacherId));
 
-    // Map rows to add virtual fields (like role = 'Instructor'/'Student')
+    // Map rows to add virtual fields (like role = 'Instructor'/'Student'/'Pending Instructor')
     const mappedUsers = allUsers.map(u => {
         let userRole = 'Student';
         if (u.role === 'admin') {
             userRole = 'Admin';
-        } else if (teacherIdsSet.has(u.id)) {
+        } else if (u.userProfile && u.userProfile.accountNumber && !u.userProfile.is_verified) {
+            userRole = 'Pending Instructor';
+        } else if (teacherIdsSet.has(u.id) || (u.userProfile && u.userProfile.is_verified)) {
             userRole = 'Instructor';
         }
 
@@ -268,7 +436,13 @@ const getAdminUsers = async (req, res) => {
             role: userRole,
             is_active: u.is_active,
             is_blocked: u.is_blocked,
-            createdAt: u.createdAt
+            is_online: onlineUserIds.includes(u.id),
+            createdAt: u.createdAt,
+            // Pass payout details for the admin verification display
+            payoutAccount: u.userProfile?.payoutAccount || null,
+            accountNumber: u.userProfile?.accountNumber || null,
+            accountName: u.userProfile?.accountName || null,
+            khqrUrl: u.userProfile?.khqr_url || null
         };
     });
 
@@ -383,11 +557,19 @@ const getAdminCourses = async (req, res) => {
 
     if (status) {
         whereClause.status = status;
+    } else {
+        whereClause.status = {
+            [Op.ne]: 'draft'
+        };
     }
 
     if (categoryId) {
+        const parsedId = parseInt(categoryId);
+        if (isNaN(parsedId)) {
+            throw new AppError('Invalid category ID', 400);
+        }
         whereClause.id = {
-            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parseInt(categoryId)})`)
+            [Op.in]: sequelize.literal(`(SELECT "courseId" FROM "course_categories" WHERE "categoryId" = ${parsedId})`)
         };
     }
 
@@ -400,49 +582,75 @@ const getAdminCourses = async (req, res) => {
     }
 
     if (search) {
+        // Safe parameterization: Fetch matching teacher IDs first using standard Sequelize search queries
+        const matchingTeachers = await Users.findAll({
+            where: {
+                [Op.or]: [
+                    { fullName: { [Op.iLike]: `%${search}%` } },
+                    { email: { [Op.iLike]: `%${search}%` } }
+                ]
+            },
+            attributes: ['id'],
+            raw: true
+        });
+        const matchingTeacherIds = matchingTeachers.map(t => t.id);
+
         whereClause[Op.or] = [
             { title_en: { [Op.iLike]: `%${search}%` } },
-            {
-                teacherId: {
-                    [Op.in]: sequelize.literal(`(SELECT "id" FROM "Users" WHERE "fullName" ILIKE '%${search}%' OR "email" ILIKE '%${search}%')`)
-                }
-            }
+            { teacherId: { [Op.in]: matchingTeacherIds } }
         ];
     }
 
-    // 2. Get stats for dashboard top cards
-    const totalCourses = await courses.count();
+    // 2. Get stats for dashboard top cards (excluding drafts)
+    const totalCourses = await courses.count({ where: { status: { [Op.ne]: 'draft' } } });
     const publishedCourses = await courses.count({ where: { status: 'published' } });
     const pendingCourses = await courses.count({ where: { status: 'pending review' } });
     const archivedCourses = await courses.count({ where: { status: 'archived' } });
+    const draftCourses = await courses.count({ where: { status: 'draft' } });
+    const changeRequestCourses = await courses.count({
+      where: {
+        status: 'rejected',
+        rejected_reason: { [Op.iLike]: 'Change Request:%' }
+      }
+    });
+    const rejectedCourses = await courses.count({
+      where: {
+        status: 'rejected',
+        [Op.or]: [
+          { rejected_reason: { [Op.is]: null } },
+          { rejected_reason: { [Op.notILike]: 'Change Request:%' } }
+        ]
+      }
+    });
+    const retiredCourses = await courses.count({ where: { status: 'retired' } });
 
     // 3. Query all courses with pagination and associations
     const { count, rows: allCourses } = await courses.findAndCountAll({
-        where: whereClause,
-        limit: parseInt(limit),
-        offset: parseInt(offset),
-        distinct: true,
-        order: [['createdAt', 'DESC']],
-        include: [
+      where: whereClause,
+      limit: parseInt(limit),
+      offset: parseInt(offset),
+      distinct: true,
+      order: [['createdAt', 'DESC']],
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName', 'email'],
+          include: [
             {
-                model: Users,
-                as: 'teacher',
-                attributes: ['id', 'fullName', 'userName', 'email'],
-                include: [
-                    {
-                        model: user_profiles,
-                        as: 'userProfile',
-                        attributes: ['profileUrl']
-                    }
-                ]
-            },
-            {
-                model: categories,
-                as: 'category',
-                attributes: ['id', 'name'],
-                through: { attributes: [] }
+              model: user_profiles,
+              as: 'userProfile',
+              attributes: ['profileUrl']
             }
-        ]
+          ]
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name'],
+          through: { attributes: [] }
+        }
+      ]
     });
 
     res.status(200).json({
@@ -453,7 +661,11 @@ const getAdminCourses = async (req, res) => {
                 totalCourses,
                 publishedCourses,
                 pendingCourses,
-                archivedCourses
+                archivedCourses,
+                draftCourses,
+                changeRequestCourses,
+                rejectedCourses,
+                retiredCourses
             },
             pagination: {
                 total: count,
@@ -631,15 +843,56 @@ const approvePayout = async (req, res) => {
         throw new AppError('Payout request not found', 404);
     }
 
-    if (payout.status !== 'PENDING') {
-        throw new AppError('Payout request is already processed', 400);
-    }
+    const amountPaid = req.body.amountPaid ? parseFloat(req.body.amountPaid) : null;
+    const finalPayoutAmount = (amountPaid !== null && !isNaN(amountPaid)) ? amountPaid : parseFloat(payout.netPayout);
 
     await payout.update({
         status: 'APPROVED',
         paidAt: new Date(),
-        receipt_url: receiptUrl || null
+        netPayout: finalPayoutAmount,
+        receipt_url: receiptUrl || payout.receipt_url || null
     });
+
+    // Auto-generate a new PENDING payout request for the remaining balance, if any
+    const teacherId = payout.teacherId;
+    const teacherCourses = await courses.findAll({
+        where: { teacherId },
+        attributes: ['id']
+    });
+    const courseIds = teacherCourses.map(c => c.id);
+    let totalEarned = 0;
+    if (courseIds.length > 0) {
+        const totalEarnedSum = await payments.sum('teacherPayout', {
+            where: {
+                courseId: { [Op.in]: courseIds },
+                status: 'APPROVED'
+            }
+        });
+        totalEarned = totalEarnedSum ? parseFloat(totalEarnedSum) : 0.00;
+    }
+
+    const totalApprovedPayoutsSum = await TeacherPayout.sum('netPayout', {
+        where: {
+            teacherId,
+            status: 'APPROVED'
+        }
+    });
+    const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
+    
+    const remainingBalance = Math.max(0, totalEarned - totalApprovedPayouts);
+    
+    if (remainingBalance > 0.01) {
+        const profile = await user_profiles.findOne({ where: { userId: teacherId } });
+        await TeacherPayout.create({
+            periodMonth: new Date(),
+            totalEarned: remainingBalance,
+            commissionDeducted: 0.00,
+            netPayout: remainingBalance,
+            status: 'PENDING',
+            payment_method: profile?.payoutAccount || 'ABA',
+            teacherId
+        });
+    }
 
     // Create Then Fetch Pattern
     const updatedPayout = await TeacherPayout.findOne({
@@ -653,10 +906,43 @@ const approvePayout = async (req, res) => {
 
     // Send email receipt to teacher
     if (updatedPayout && updatedPayout.teacher && updatedPayout.teacher.email) {
+        // Calculate the billing period range for this payout
+        const previousApprovedPayout = await TeacherPayout.findOne({
+            where: {
+                teacherId: updatedPayout.teacherId,
+                status: 'APPROVED',
+                id: { [Op.ne]: updatedPayout.id },
+                paidAt: { [Op.lt]: updatedPayout.paidAt || new Date() }
+            },
+            order: [['paidAt', 'DESC']]
+        });
+
+        const teacherUser = await Users.findByPk(updatedPayout.teacherId);
+        const teacherProfile = await user_profiles.findOne({ where: { userId: updatedPayout.teacherId } });
+        const accountCreatedDate = teacherProfile?.createdAt || teacherUser?.createdAt || new Date();
+
+        const startDate = previousApprovedPayout 
+            ? new Date(previousApprovedPayout.paidAt || previousApprovedPayout.createdAt)
+            : accountCreatedDate;
+            
+        if (previousApprovedPayout) {
+            startDate.setDate(startDate.getDate() + 1);
+        }
+        const endDate = updatedPayout.paidAt || new Date();
+
+        const formatDate = (dateVal) => {
+            if (!dateVal) return "";
+            const d = new Date(dateVal);
+            const monthNames = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+            return `${monthNames[d.getMonth()]} ${d.getDate()}, ${d.getFullYear()}`;
+        };
+
+        const billingPeriod = `${formatDate(startDate)} - ${formatDate(endDate)}`;
+
         await sendEmail(
             updatedPayout.teacher.email,
-            `PlovDev - Payout Request Approved (#REQ-${updatedPayout.id})`,
-            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout)
+            `PlovDev - Payout Transfer Receipt (#REQ-${updatedPayout.id})`,
+            getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout, billingPeriod)
         );
     }
 
@@ -675,10 +961,6 @@ const rejectPayout = async (req, res) => {
 
     if (!payout) {
         throw new AppError('Payout request not found', 404);
-    }
-
-    if (payout.status !== 'PENDING') {
-        throw new AppError('Payout request is already processed', 400);
     }
 
     await payout.update({
@@ -725,16 +1007,25 @@ const getPendingPayouts = async (req, res) => {
 
 // Get All Payments for Admin
 const getAdminPayments = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search } = req.query;
     const offset = (page - 1) * limit;
 
     const whereClause = status ? { status } : {};
+
+    if (search) {
+        whereClause[Op.or] = [
+            { '$user.fullName$': { [Op.iLike]: `%${search}%` } },
+            { '$user.email$': { [Op.iLike]: `%${search}%` } },
+            { '$course.title_en$': { [Op.iLike]: `%${search}%` } }
+        ];
+    }
 
     const { count, rows: allPayments } = await payments.findAndCountAll({
         where: whereClause,
         limit: parseInt(limit),
         offset: parseInt(offset),
         order: [['createdAt', 'DESC']],
+        subQuery: search ? false : undefined,
         include: [
             {
                 model: Users,
@@ -764,9 +1055,36 @@ const getAdminPayments = async (req, res) => {
     });
 };
 
+// Refund student payment
+const refundPayment = async (req, res) => {
+    const { id } = req.params;
+
+    const payment = await payments.findByPk(id);
+
+    if (!payment) {
+        throw new AppError('Payment record not found', 404);
+    }
+
+    if (payment.is_refunded) {
+        throw new AppError('Payment has already been refunded', 400);
+    }
+
+    await payment.update({
+        is_refunded: true,
+        refundedAt: new Date(),
+        status: 'REFUNDED'
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Payment refunded successfully',
+        data: payment
+    });
+};
+
 // Get All Teacher Payout Requests with Stats & Pagination (Dashboard View)
 const getAdminPayouts = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search } = req.query;
     const offset = (page - 1) * limit;
 
     // Get stats for top cards matching Image 6
@@ -780,11 +1098,19 @@ const getAdminPayouts = async (req, res) => {
 
     const whereClause = status ? { status } : {};
 
+    if (search) {
+        whereClause[Op.or] = [
+            { '$teacher.fullName$': { [Op.iLike]: `%${search}%` } },
+            { '$teacher.email$': { [Op.iLike]: `%${search}%` } }
+        ];
+    }
+
     const { count, rows: payouts } = await TeacherPayout.findAndCountAll({
         where: whereClause,
         limit: parseInt(limit),
         offset: parseInt(offset),
         order: [['createdAt', 'DESC']],
+        subQuery: search ? false : undefined,
         include: [
             {
                 model: Users,
@@ -837,7 +1163,15 @@ const getAdminPayouts = async (req, res) => {
             const totalApprovedPayouts = totalApprovedPayoutsSum ? parseFloat(totalApprovedPayoutsSum) : 0.00;
 
             // Balance is the teacher's net earnings minus approved payouts
-            payoutJson.teacher.balance = Math.max(0, totalEarned - totalApprovedPayouts);
+            const liveBalance = Math.max(0, totalEarned - totalApprovedPayouts);
+            payoutJson.teacher.balance = liveBalance;
+            payoutJson.teacher.lifetimeEarnings = totalEarned;
+
+            // Sync the pending request netPayout in real-time if it differs from the live balance
+            if (payoutJson.status === 'PENDING' && parseFloat(payoutJson.netPayout) !== liveBalance) {
+                await payout.update({ netPayout: liveBalance });
+                payoutJson.netPayout = liveBalance;
+            }
         } else {
             payoutJson.teacher = { balance: 0.00 };
         }
@@ -866,7 +1200,7 @@ const getAdminPayouts = async (req, res) => {
 
 // Get All Jobs for Admin Dashboard (with Stats & Pagination)
 const getAdminJobs = async (req, res) => {
-    const { page = 1, limit = 10, status } = req.query;
+    const { page = 1, limit = 10, status, search } = req.query;
     const offset = (page - 1) * limit;
 
     // Get stats for top cards matching Image 1/3
@@ -879,11 +1213,18 @@ const getAdminJobs = async (req, res) => {
 
     const whereClause = status ? { status } : {};
 
+    if (search) {
+        whereClause[Op.or] = [
+            { title: { [Op.iLike]: `%${search}%` } },
+            { company_name: { [Op.iLike]: `%${search}%` } }
+        ];
+    }
+
     const { count, rows: jobs } = await JobListing.findAndCountAll({
         where: whereClause,
         limit: parseInt(limit),
         offset: parseInt(offset),
-        order: [['createdAt', 'DESC']]
+        order: [['updatedAt', 'DESC']]
     });
 
     res.status(200).json({
@@ -989,11 +1330,207 @@ const updateAdminSettings = async (req, res) => {
     });
 };
 
+const getAdminUserById = async (req, res) => {
+    const { id } = req.params;
+
+    const user = await Users.findOne({
+        where: { id },
+        attributes: ['id', 'fullName', 'userName', 'email', 'phoneNumber', 'gender', 'role', 'is_active', 'is_blocked', 'is_verified', 'createdAt'],
+        include: [
+            {
+                model: user_profiles,
+                as: 'userProfile',
+                attributes: ['id', 'profileUrl', 'bio', 'accountName', 'accountNumber', 'khqr_url', 'commissionRate']
+            }
+        ]
+    });
+
+    if (!user) {
+        throw new AppError('User not found', 404);
+    }
+
+    // Fetch created courses (if any)
+    const createdCourses = await courses.findAll({
+        where: { teacherId: id },
+        attributes: ['id', 'title_en', 'thumbnailUrl', 'price', 'status', 'totalStudents', 'createdAt']
+    });
+
+    // Fetch enrolled courses
+    const enrolledCourses = await enrollments.findAll({
+        where: { userId: id },
+        include: [
+            {
+                model: courses,
+                as: 'course',
+                attributes: ['id', 'title_en', 'thumbnailUrl', 'price'],
+                include: [
+                    {
+                        model: Users,
+                        as: 'teacher',
+                        attributes: ['id', 'fullName']
+                    }
+                ]
+            }
+        ]
+    });
+
+    const isTeacher = createdCourses.length > 0;
+    const mappedUser = {
+        ...user.toJSON(),
+        role: user.role === 'admin' ? 'Admin' : (isTeacher ? 'Teacher' : 'Student')
+    };
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Admin user details retrieved successfully',
+        data: {
+            user: mappedUser,
+            createdCourses,
+            enrolledCourses
+        }
+    });
+};
+
+// Approve Instructor Profile Verification
+const approveInstructor = async (req, res) => {
+    const { id } = req.params; // userId
+    const profile = await user_profiles.findOne({ where: { userId: id } });
+
+    if (!profile) {
+        throw new AppError('Instructor profile not found', 404);
+    }
+
+    await profile.update({ is_verified: true });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Instructor verified and approved successfully.',
+        data: profile
+    });
+};
+
+// Get All Account Withdrawal Surveys
+const getWithdrawalSurveys = async (req, res) => {
+    const db = require('../models');
+    const surveys = await db.WithdrawalSurvey.findAll({
+        order: [['createdAt', 'DESC']]
+    });
+    res.status(200).json({
+        status: 'success',
+        message: 'Withdrawal surveys retrieved successfully',
+        data: surveys
+    });
+};
+
+// Purge Retired Course permanently (and B2/Cloudinary assets)
+const purgeCourse = async (req, res) => {
+    const { id } = req.params;
+    const db = require('../models');
+    const { courses, sections, lessons, enrollments, payments, LessonProgress } = db;
+
+    const course = await courses.findOne({
+        where: { id, status: 'retired' }
+    });
+
+    if (!course) {
+        throw new AppError('Retired course not found', 404);
+    }
+
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
+    const cloudinary = require("../config/cloudinary");
+
+    const deletionTasks = [];
+
+    // 1. Gather all sections and lessons assets
+    const allSections = await sections.findAll({ where: { courseId: id } });
+    const sectionIds = allSections.map(s => s.id);
+    if (sectionIds.length > 0) {
+        const allLessons = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } } });
+        for (let lesson of allLessons) {
+            if (lesson.videoPublicId) {
+                deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId
+                });
+            }
+        }
+    }
+
+    // 2. Gather thumbnail asset
+    if (course.thumbnailPublicId) {
+        deletionTasks.push({
+            type: 'thumbnail',
+            publicId: course.thumbnailPublicId
+        });
+    }
+
+    // 3. Database purge in a transaction
+    await sequelize.transaction(async (t) => {
+        if (sectionIds.length > 0) {
+            const lessonsInSections = await lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
+            const lessonIds = lessonsInSections.map(l => l.id);
+            if (lessonIds.length > 0) {
+                await LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+                const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+                const qapostIds = qaposts.map((q) => q.id);
+                if (qapostIds.length > 0) {
+                    await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
+                    await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+                }
+                await lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
+            }
+            await sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
+        }
+
+        const quizzes = await db.Quiz.findAll({ where: { courseId: id }, transaction: t });
+        const quizIds = quizzes.map((q) => q.id);
+        if (quizIds.length > 0) {
+            await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
+        }
+
+        await db.course_categories.destroy({ where: { courseId: id }, transaction: t });
+        await enrollments.destroy({ where: { courseId: id }, transaction: t });
+        await db.course_progress.destroy({ where: { courseId: id }, transaction: t });
+        await payments.destroy({ where: { courseId: id }, transaction: t });
+        await db.Review.destroy({ where: { courseId: id }, transaction: t });
+        await db.Wishlist.destroy({ where: { courseId: id }, transaction: t });
+        if (db.Certificate) await db.Certificate.destroy({ where: { courseId: id }, transaction: t });
+        if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: id }, transaction: t });
+
+        await course.destroy({ transaction: t });
+
+        t.afterCommit(() => {
+            deletionTasks.forEach(task => {
+                setImmediate(async () => {
+                    try {
+                        if (task.type === 'video') {
+                            await deleteVideoAsset(task.url, task.publicId);
+                        } else if (task.type === 'thumbnail') {
+                            await cloudinary.uploader.destroy(task.publicId);
+                        }
+                    } catch (err) {
+                        console.error(`[Cleanup] Purge: Failed to delete asset:`, err.message);
+                    }
+                });
+            });
+        });
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Course permanently purged and all files deleted successfully.'
+    });
+};
+
 module.exports = {
     approveJob,
     rejectJob,
     getDashboardStats,
     getAdminUsers,
+    getAdminUserById,
     toggleBlockUser,
     deleteUser,
     adminCreateUser,
@@ -1012,5 +1549,9 @@ module.exports = {
     getAdminJobById,
     deleteJob,
     getAdminSettings,
-    updateAdminSettings
+    updateAdminSettings,
+    refundPayment,
+    approveInstructor,
+    getWithdrawalSurveys,
+    purgeCourse
 };

@@ -1,10 +1,12 @@
 const express = require('express');
 const router = express.Router();
-const { createPayment, checkoutTransactions, handlePaymentWebhook } = require("../controller/Payments.controller");
+const { createPayment, checkoutTransactions, handlePaymentWebhook, createPaymentIntent } = require("../controller/Payments.controller");
 const { authenticateToken } = require("../middlewares/authMiddleware");
+const { webhookLimiter } = require("../middlewares/rateLimits");
 
 router.post("/payments/initiate", authenticateToken, /* #swagger.tags = ['Payment'] */ createPayment);
 router.get("/payments/check-status/:tranId", authenticateToken, /* #swagger.tags = ['Payment'] */ checkoutTransactions);
-router.post("/payments/webhook", /* #swagger.tags = ['Payment'] */ handlePaymentWebhook);
+router.post("/payments/webhook", webhookLimiter, /* #swagger.tags = ['Payment'] */ handlePaymentWebhook);
+router.post("/create-payment-intent", authenticateToken, /* #swagger.tags = ['Payment'] */ createPaymentIntent);
 
 module.exports = router;

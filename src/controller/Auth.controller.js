@@ -5,6 +5,19 @@ const jwt = require("jsonwebtoken");
 const bcrypt = require("bcryptjs");
 const validator = require("validator");
 const crypto = require("crypto");
+const Redis = require("ioredis");
+
+let redisClient = null;
+if (process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL);
+    redisClient.on("error", (err) => {
+      console.error("[Auth Controller Redis Error]:", err.message);
+    });
+  } catch (err) {
+    console.error("[Auth Controller] Redis connection failed:", err.message);
+  }
+}
 
 const { generateUsername, generateOtp } = require("../utils/generateForUser");
 const sendEmail = require("../utils/sendEmail");
@@ -18,6 +31,8 @@ const { Op } = require("sequelize");
  * database is compromised, raw tokens cannot be replayed.
  */
 const hashToken = (token) => crypto.createHash("sha256").update(token).digest("hex");
+
+const { REFRESH_TOKEN_MS } = require("../config/tokenConfig");
 
 /**
  * Issue a pair of signed tokens (access + refresh).
@@ -40,7 +55,7 @@ const issueTokenPair = async (user) => {
 
   await refreshTokens.create({
     token: hashedRefreshToken,
-    expireAt: new Date(Date.now() + 7 * 24 * 60 * 60 * 1000),
+    expireAt: new Date(Date.now() + REFRESH_TOKEN_MS),
     userId: user.id,
   });
 
@@ -79,6 +94,41 @@ const register = async (req, res) => {
 
     const existingUser = await Users.findOne({ where: { email } });
     if (existingUser) {
+      if (!existingUser.is_verified) {
+        const otpCode = generateOtp();
+
+        // Send email FIRST — if it fails we don't pollute the DB
+        await sendEmail(
+          email,
+          "PlovDev - Verify Your Email",
+          getVerificationEmail(fullName, otpCode)
+        );
+
+        const hashPassword = await bcrypt.hash(password, 12);
+        const userName = await generateUsername(fullName);
+
+        await existingUser.update({
+          fullName,
+          userName,
+          password: hashPassword,
+          auth_provider: "local",
+        });
+
+        // Clean up old OTP codes for this user
+        await OtpCode.destroy({ where: { userId: existingUser.id } });
+
+        await OtpCode.create({
+          code: otpCode,
+          userId: existingUser.id,
+          expireAt: new Date(Date.now() + 10 * 60 * 1000),
+          is_used: false,
+        });
+
+        return res.json({
+          message: "Registration code resent. Please check your email for OTP verification.",
+          userId: existingUser.id,
+        });
+      }
       return res.status(400).json({ message: "Email already in use" });
     }
 
@@ -167,7 +217,7 @@ const login = async (req, res) => {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: REFRESH_TOKEN_MS,
     });
 
     res.json({ message: "Login successful", accessToken });
@@ -191,6 +241,29 @@ const logout = async (req, res) => {
 
     if (!deleted) {
       return res.status(404).json({ message: "Token not found or already revoked!" });
+    }
+
+    // Extract access token to blacklist it
+    let token = null;
+    const authHeader = req.headers["authorization"];
+    if (authHeader) {
+      token = authHeader.split(" ")[1];
+    } else if (req.cookies && req.cookies.accessToken) {
+      token = req.cookies.accessToken;
+    }
+
+    if (token) {
+      try {
+        const decoded = jwt.decode(token);
+        if (decoded && decoded.exp) {
+          const remainingSeconds = decoded.exp - Math.floor(Date.now() / 1000);
+          if (remainingSeconds > 0 && redisClient) {
+            await redisClient.set(`blacklist:${token}`, "1", "EX", remainingSeconds);
+          }
+        }
+      } catch (err) {
+        console.error("[Logout] Failed to blacklist token:", err.message);
+      }
     }
 
     res.clearCookie("refreshToken", {
@@ -255,7 +328,8 @@ const changePassword = async (req, res) => {
     }
 
     const hashPassword = await bcrypt.hash(newPassword.trim(), 12);
-    await user.update({ password: hashPassword });
+    // Stamp password_changed_at so authMiddleware can invalidate existing access tokens
+    await user.update({ password: hashPassword, password_changed_at: new Date() });
 
     // Revoke all refresh tokens to force re-login everywhere
     await refreshTokens.update({ is_revoked: true }, { where: { userId } });
@@ -344,10 +418,10 @@ const verifyForgotOtp = async (req, res) => {
 
     await otp.update({ is_used: true });
 
-    // Use a SEPARATE secret for reset tokens (S-01 fix)
+    // Use a SEPARATE secret for reset tokens plus the user's password hash (S-01 fix)
     const resetToken = jwt.sign(
       { userId: user.id },
-      process.env.JWT_RESET_SECRET,
+      process.env.JWT_RESET_SECRET + user.password,
       { expiresIn: "15m" }
     );
 
@@ -391,21 +465,33 @@ const resetPassword = async (req, res) => {
     }
 
     let userId;
+    let user;
     try {
-      // Verify with SEPARATE reset secret (S-01 fix)
-      const decoded = jwt.verify(rawResetToken, process.env.JWT_RESET_SECRET);
-      userId = decoded.userId;
+      const decodedPayload = jwt.decode(rawResetToken);
+      if (!decodedPayload || !decodedPayload.userId) {
+        return res.status(401).json({ message: "Invalid or expired reset token!" });
+      }
+      userId = decodedPayload.userId;
+
+      user = await Users.findOne({ where: { id: userId }, attributes: ["id", "role", "password"] });
+      if (!user) {
+        return res.status(404).json({ message: "User not found!" });
+      }
+
+      // Verify with dynamic secret (incorporating the current user password hash)
+      jwt.verify(rawResetToken, process.env.JWT_RESET_SECRET + user.password);
     } catch {
       return res.status(401).json({ message: "Invalid or expired reset token!" });
     }
 
-    const user = await Users.findOne({ where: { id: userId }, attributes: ["id", "role"] });
-    if (!user) {
-      return res.status(404).json({ message: "User not found!" });
+    const isSamePassword = await bcrypt.compare(newPassword.trim(), user.password);
+    if (isSamePassword) {
+      return res.status(400).json({ message: "New password must be different from current password" });
     }
 
     const hashPassword = await bcrypt.hash(newPassword, 12);
-    await Users.update({ password: hashPassword }, { where: { id: userId } });
+    // Stamp password_changed_at so authMiddleware can invalidate existing access tokens
+    await Users.update({ password: hashPassword, password_changed_at: new Date() }, { where: { id: userId } });
 
     // Destroy all refresh tokens to force re-login
     await refreshTokens.destroy({ where: { userId } });
@@ -416,7 +502,7 @@ const resetPassword = async (req, res) => {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: REFRESH_TOKEN_MS,
     });
 
     res.clearCookie("resetToken", {
@@ -432,6 +518,14 @@ const resetPassword = async (req, res) => {
 };
 
 // ─── REFRESH TOKEN ────────────────────────────────────────────────────────────
+// Grace period for rotation race conditions (rapid F5 / page refresh):
+// When the browser fires two near-simultaneous refresh requests (common when the
+// user presses F5 before the first response arrives), the server rotates the token
+// on request #1 but request #2 still carries the old cookie. Instead of returning
+// 401 (which logs the user out), we check if the token was rotated within the last
+// ROTATION_GRACE_MS milliseconds and, if so, issue a fresh pair.
+const ROTATION_GRACE_MS = 30 * 1000; // 30 seconds
+
 const refreshTokenFunc = async (req, res) => {
   try {
     const rawRefreshToken = req.cookies.refreshToken;
@@ -442,7 +536,8 @@ const refreshTokenFunc = async (req, res) => {
 
     const hashedToken = hashToken(rawRefreshToken);
 
-    const tokenRecord = await refreshTokens.findOne({
+    // ── 1. Happy path: find an active, non-revoked, non-expired token ──────────
+    let tokenRecord = await refreshTokens.findOne({
       where: {
         token: hashedToken,
         is_revoked: false,
@@ -450,10 +545,48 @@ const refreshTokenFunc = async (req, res) => {
       },
     });
 
+    // ── 2. Grace period: token not found as active — was it just rotated? ──────
+    //    Handles rapid F5 where the browser sends the old cookie before receiving
+    //    the new Set-Cookie header from the first rotation response.
     if (!tokenRecord) {
-      return res.status(401).json({ message: "Token not found or already revoked!" });
+      const recentlyRotated = await refreshTokens.findOne({
+        where: {
+          token: hashedToken,
+          is_revoked: true,
+          updatedAt: { [Op.gt]: new Date(Date.now() - ROTATION_GRACE_MS) },
+        },
+      });
+
+      if (!recentlyRotated) {
+        // Token is genuinely expired / revoked for security reasons — reject.
+        return res.status(401).json({ message: "Token not found or already revoked!" });
+      }
+
+      // Token was rotated within grace period — verify JWT is still cryptographically valid
+      let decodedGrace;
+      try {
+        decodedGrace = jwt.verify(rawRefreshToken, process.env.JWT_REFRESH_SECRET);
+      } catch {
+        return res.status(401).json({ message: "Invalid refresh token!" });
+      }
+
+      const graceUser = await Users.findByPk(decodedGrace.id, { attributes: ["id", "role", "is_active", "is_blocked"] });
+      if (!graceUser || !graceUser.is_active || graceUser.is_blocked) {
+        return res.status(403).json({ message: "Your account has been suspended!" });
+      }
+
+      // Issue a fresh rotation for the racing request
+      const { accessToken: graceAccessToken, rawRefreshToken: graceRawRefresh } = await issueTokenPair(graceUser);
+      res.cookie("refreshToken", graceRawRefresh, {
+        httpOnly: true,
+        secure: process.env.NODE_ENV === "production",
+        sameSite: "lax",
+        maxAge: REFRESH_TOKEN_MS,
+      });
+      return res.json({ accessToken: graceAccessToken });
     }
 
+    // ── 3. Normal rotation flow ───────────────────────────────────────────────
     let decoded;
     try {
       decoded = jwt.verify(rawRefreshToken, process.env.JWT_REFRESH_SECRET);
@@ -468,8 +601,9 @@ const refreshTokenFunc = async (req, res) => {
       return res.status(403).json({ message: "Your account has been suspended!" });
     }
 
-    // Rotate — delete old token record
-    await tokenRecord.destroy();
+    // Soft-revoke the old token (keep record for 30s grace period, don't hard-delete)
+    // changePassword uses destroy() for security revocations — no grace period there.
+    await tokenRecord.update({ is_revoked: true });
 
     const { accessToken, rawRefreshToken: newRawRefreshToken } = await issueTokenPair(user);
 
@@ -477,10 +611,26 @@ const refreshTokenFunc = async (req, res) => {
       httpOnly: true,
       secure: process.env.NODE_ENV === "production",
       sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
+      maxAge: REFRESH_TOKEN_MS,
     });
 
     res.json({ accessToken });
+
+    // Passive cleanup: remove old revoked/expired tokens for this user
+    // (fire-and-forget — don't await so it doesn't slow down the response)
+    refreshTokens.destroy({
+      where: {
+        userId: user.id,
+        [Op.or]: [
+          { expireAt: { [Op.lt]: new Date() } },
+          {
+            is_revoked: true,
+            updatedAt: { [Op.lt]: new Date(Date.now() - ROTATION_GRACE_MS) },
+          },
+        ],
+      },
+    }).catch(() => {}); // silently ignore cleanup errors
+
   } catch (error) {
     res.status(401).json({ message: "Unauthorized!" });
   }
@@ -509,11 +659,17 @@ const getMe = async (req, res) => {
 const withdraw = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { password } = req.body;
+    const { password, reason, feedback } = req.body;
+    const deletionTasks = [];
 
     const user = await Users.findByPk(userId);
     if (!user) {
       return res.status(404).json({ message: "User not found!" });
+    }
+
+    const finalReason = reason || (user.role === "admin" ? "Admin Account Deletion" : "");
+    if (!finalReason) {
+      return res.status(400).json({ message: "Reason for account withdrawal is required." });
     }
 
     if (user.auth_provider === "local") {
@@ -526,62 +682,139 @@ const withdraw = async (req, res) => {
       }
     }
 
+    // 1. Determine User Role for Survey
+    let surveyRole = "student";
+    const userProfile = await db.user_profiles.findOne({ where: { userId } });
+    const userCoursesCount = await db.courses.count({ where: { teacherId: userId } });
+    if (userCoursesCount > 0 || (userProfile && userProfile.is_verified)) {
+      surveyRole = "instructor";
+    } else if (user.role === "admin") {
+      surveyRole = "admin";
+    }
+
+    // 2. Save Survey Anonymously
+    await db.WithdrawalSurvey.create({
+      role: surveyRole,
+      reason: finalReason,
+      feedback: feedback || null
+    });
+
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
+    const cloudinary = require("../config/cloudinary");
+
+    // 3. Process Courses & Deletion within Transaction
     await db.sequelize.transaction(async (t) => {
       const courses = await db.courses.findAll({ where: { teacherId: userId }, transaction: t });
-      const courseIds = courses.map((c) => c.id);
 
-      if (courseIds.length > 0) {
-        const sections = await db.sections.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        const sectionIds = sections.map((s) => s.id);
+      for (const course of courses) {
+        const enrollmentsCount = await db.enrollments.count({ where: { courseId: course.id }, transaction: t });
 
-        if (sectionIds.length > 0) {
-          const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
-          const lessonIds = lessons.map((l) => l.id);
+        if (enrollmentsCount > 0) {
+          // Retire course: clear teacherId so database doesn't cascade delete it, update status
+          await course.update({
+            teacherId: null,
+            status: "retired"
+          }, { transaction: t });
+        } else {
+          // Hard delete zero-enrollment courses and clean up files
+          const sections = await db.sections.findAll({ where: { courseId: course.id }, transaction: t });
+          const sectionIds = sections.map((s) => s.id);
 
-          if (lessonIds.length > 0) {
-            await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+          if (sectionIds.length > 0) {
+            const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
+            const lessonIds = lessons.map((l) => l.id);
 
-            const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
-            const qapostIds = qaposts.map((q) => q.id);
-            if (qapostIds.length > 0) {
-              await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
-              await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+            if (lessonIds.length > 0) {
+              await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+
+              const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+              const qapostIds = qaposts.map((q) => q.id);
+              if (qapostIds.length > 0) {
+                await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
+                await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+              }
+
+              // Collect B2/Cloudinary video files for cleanup after commit
+              for (const lesson of lessons) {
+                if (lesson.videoPublicId) {
+                  deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId,
+                    lessonId: lesson.id
+                  });
+                }
+              }
+
+              await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
             }
 
-            await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
+            await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
           }
 
-          await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
+          const quizzes = await db.Quiz.findAll({ where: { courseId: course.id }, transaction: t });
+          const quizIds = quizzes.map((q) => q.id);
+          if (quizIds.length > 0) {
+            await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
+          }
+
+          await db.course_categories.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.enrollments.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.course_progress.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.payments.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.Review.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.Wishlist.destroy({ where: { courseId: course.id }, transaction: t });
+          if (db.Certificate) await db.Certificate.destroy({ where: { courseId: course.id }, transaction: t });
+          if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: course.id }, transaction: t });
+
+          // Collect thumbnail for cleanup after commit
+          if (course.thumbnailPublicId) {
+            deletionTasks.push({
+              type: 'thumbnail',
+              publicId: course.thumbnailPublicId
+            });
+          }
+
+          await course.destroy({ transaction: t });
         }
-
-        const quizzes = await db.Quiz.findAll({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        const quizIds = quizzes.map((q) => q.id);
-        if (quizIds.length > 0) {
-          await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
-          await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
-          await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
-        }
-
-        await db.course_categories.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.enrollments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.course_progress.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.payments.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.Review.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        await db.Wishlist.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        if (db.Certificate) await db.Certificate.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-        if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: { [Op.in]: courseIds } }, transaction: t });
-
-        await db.courses.destroy({ where: { id: { [Op.in]: courseIds } }, transaction: t });
       }
+
+      // ── Recruiter: handle job listings ────────────────────────────────────────
+      // Jobs with existing candidate applications are orphaned (kept for candidates).
+      // Jobs with no applications are hard-deleted along with their favorites.
+      if (db.JobListing) {
+        const jobListings = await db.JobListing.findAll({ where: { userId }, transaction: t });
+        for (const job of jobListings) {
+          const hasApplications = db.JobApplication
+            ? await db.JobApplication.count({ where: { jobId: job.id }, transaction: t })
+            : 0;
+
+          if (hasApplications > 0) {
+            // Keep the listing so candidates' applications are not lost — just orphan it
+            await job.update({ userId: null, status: 'rejected' }, { transaction: t });
+          } else {
+            // No applications — safe to hard-delete with all its favorites
+            await db.FavoriteJob.destroy({ where: { jobId: job.id }, transaction: t });
+            if (db.JobCloseFeedback) await db.JobCloseFeedback.destroy({ where: { jobId: job.id }, transaction: t });
+            await job.destroy({ transaction: t });
+          }
+        }
+      }
+
+      // ── Recruiter: destroy job applications submitted by this user as a candidate
+      if (db.JobApplication) await db.JobApplication.destroy({ where: { userId }, transaction: t });
 
       await db.user_profiles.destroy({ where: { userId }, transaction: t });
       await db.OtpCode.destroy({ where: { userId }, transaction: t });
       await db.refreshTokens.destroy({ where: { userId }, transaction: t });
-      await db.enrollments.destroy({ where: { userId }, transaction: t });
+      // Keep payments and enrollments for financial audit records by nullifying userId reference
+      await db.enrollments.update({ userId: null }, { where: { userId }, transaction: t });
       await db.course_progress.destroy({ where: { userId }, transaction: t });
-      await db.payments.destroy({ where: { userId }, transaction: t });
+      await db.payments.update({ userId: null }, { where: { userId }, transaction: t });
       await db.Review.destroy({ where: { userId }, transaction: t });
-      await db.FavoriteJob.destroy({ where: { userId }, transaction: t });
+      await db.FavoriteJob.destroy({ where: { userId }, transaction: t }); // favorite jobs the user bookmarked
       await db.Wishlist.destroy({ where: { userId }, transaction: t });
       await db.QaReply.destroy({ where: { userId }, transaction: t });
       await db.QaPost.destroy({ where: { userId }, transaction: t });
@@ -591,6 +824,22 @@ const withdraw = async (req, res) => {
       if (db.TeacherPayout) await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
 
       await db.Users.destroy({ where: { id: userId }, transaction: t });
+
+      t.afterCommit(() => {
+        deletionTasks.forEach(task => {
+          setImmediate(async () => {
+            try {
+              if (task.type === 'video') {
+                await deleteVideoAsset(task.url, task.publicId);
+              } else if (task.type === 'thumbnail') {
+                await cloudinary.uploader.destroy(task.publicId);
+              }
+            } catch (err) {
+              console.error(`[Cleanup] Withdraw: Failed to delete asset:`, err.message);
+            }
+          });
+        });
+      });
     });
 
     res.clearCookie("refreshToken", {
@@ -607,7 +856,7 @@ const withdraw = async (req, res) => {
 
     res.json({ message: "Your account has been successfully deleted. We are sorry to see you go!" });
   } catch (error) {
-    res.status(500).json({ message: "Internal server error" });
+    res.status(500).json({ message: error.message || "Internal server error" });
   }
 };
 

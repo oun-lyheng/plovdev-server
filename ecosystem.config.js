@@ -27,7 +27,7 @@ module.exports = {
       merge_logs: true,
 
       // Graceful shutdown: wait for in-flight requests to finish (ms)
-      kill_timeout: 5000,
+      kill_timeout: 5001,
       listen_timeout: 10000,
     },
   ],

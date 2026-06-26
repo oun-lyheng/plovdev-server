@@ -1,5 +1,5 @@
 const { Op } = require("sequelize");
-const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments } = require("../models");
+const { Users, courses, sections, lessons, categories, course_categories, sequelize, JobListing, Review, user_profiles, enrollments, QaPost, QaReply, Quiz, QuizQuestion } = require("../models");
 const {
   uploadBufferImageToCloudinary,
 } = require("../utils/uploadToCloudinary");
@@ -11,8 +11,23 @@ const createCourse = async (req, res) => {
   try {
     const teacherId = req.user.id;
 
-    const { title_en, description, price, original_price, what_you_learn , category_id} =
+    // Check for pending course limit (admins bypass this check)
+    if (req.user?.role !== 'admin') {
+      const maxPendingCourses = isNaN(parseInt(process.env.MAX_PENDING_COURSES)) ? 5 : parseInt(process.env.MAX_PENDING_COURSES);
+      const pendingCoursesCount = await courses.count({
+        where: { teacherId, status: "pending review" }
+      });
+      if (pendingCoursesCount >= maxPendingCourses) {
+        return res.status(400).json({
+          message: "You have reached the maximum limit of courses pending review. Please wait for the administrator to review your existing submissions before creating a new course."
+        });
+      }
+    }
+
+
+    const { title_en, description, price, original_price, what_you_learn , category_id, meta_title, meta_keywords, meta_description} =
       req.body;
+
 
       // parse to float
     const parsedPrice = price ? parseFloat(price) : 0
@@ -52,6 +67,9 @@ const createCourse = async (req, res) => {
       original_price: parsedOriginalPrice,
       status : "draft" ,
       teacherId,
+      meta_title: meta_title || null,
+      meta_keywords: meta_keywords || null,
+      meta_description: meta_description || null,
     });
 
      if (category_id) {
@@ -99,14 +117,29 @@ const updateCourse = async (req, res) => {
 
     // FIND COURSE
     const course = await courses.findOne({
-      where: { id: courseId, teacherId },
+      where: req.user.role === 'admin'
+        ? { id: courseId }
+        : { id: courseId, teacherId }
     });
 
     if (!course) {
       return res.status(404).json({ message: "Course not found!" });
     }
 
-    const { title_en, description, price, what_you_learn, original_price ,category_id} =
+    // Block update of published courses for non-admin owners
+    if (req.user.role !== 'admin' && course.status === 'published') {
+      return res.status(403).json({ message: "Published courses cannot be updated by the instructor!" });
+    }
+
+    // Block update of plain rejected courses (but allow if it is a Change Request)
+    if (req.user.role !== 'admin' && course.status === 'rejected') {
+      const isChangeRequest = typeof course.rejected_reason === 'string' && course.rejected_reason.startsWith('Change Request:');
+      if (!isChangeRequest) {
+        return res.status(403).json({ message: "Rejected courses cannot be updated by the instructor!" });
+      }
+    }
+
+    const { title_en, description, price, what_you_learn, original_price ,category_id, meta_title, meta_keywords, meta_description} =
       req.body;
 
     // parse to float (falling back to existing course price if fields are not provided in req.body)
@@ -146,6 +179,9 @@ const updateCourse = async (req, res) => {
       what_you_learn: what_you_learn ?? course.what_you_learn,
       thumbnailUrl,
       thumbnailPublicId,
+      meta_title: meta_title !== undefined ? meta_title : course.meta_title,
+      meta_keywords: meta_keywords !== undefined ? meta_keywords : course.meta_keywords,
+      meta_description: meta_description !== undefined ? meta_description : course.meta_description,
     });
 
       if (category_id) {
@@ -365,6 +401,7 @@ const viewCourseById = async (req, res) => {
 
     // Check if user is logged in and enrolled
     let isUserEnrolled = false;
+    let isAdmin = false;
     const authHeader = req.headers.authorization;
     if (authHeader && authHeader.startsWith('Bearer ')) {
       const token = authHeader.split(' ')[1];
@@ -377,6 +414,9 @@ const viewCourseById = async (req, res) => {
           if (enrollment) {
             isUserEnrolled = true;
           }
+          if (decoded.role === 'admin') {
+            isAdmin = true;
+          }
         }
       } catch (err) {
         // Ignore invalid tokens, treat user as guest
@@ -384,7 +424,7 @@ const viewCourseById = async (req, res) => {
     }
 
     const course = await courses.findOne({
-      where: { id: courseId , status : "published" },
+      where: { id: courseId , status: { [Op.in]: ["published", "retired"] } },
       include: [
         {
           model: Users,
@@ -438,7 +478,24 @@ const viewCourseById = async (req, res) => {
       return res.status(404).json({ message: "Course not found!" });
     }
 
+    if (course.status === "retired" && !isUserEnrolled && !isAdmin) {
+      return res.status(403).json({ message: "This course has been retired and is only accessible to enrolled students." });
+    }
+
+    // Dynamically query actual student count and sync database column
+    const enrolledStudentsCount = await enrollments.count({
+      where: { courseId }
+    });
+
+    if (course.totalStudents !== enrolledStudentsCount) {
+      await courses.update(
+        { totalStudents: enrolledStudentsCount },
+        { where: { id: courseId } }
+      );
+    }
+
     const courseJson = course.toJSON();
+    courseJson.totalStudents = enrolledStudentsCount;
 
     // Hide video URLs for non-free-preview lessons if the user is not enrolled
     if (courseJson.sections) {
@@ -482,20 +539,48 @@ const deleteCourse = async (req, res) => {
       return res.status(404).json({ message: 'Course not found!' })
     }
 
-    // DELETE ALL LESSON VIDEOS FROM CLOUDINARY
+    // Block deletion of published courses for non-admin owners
+    if (req.user.role !== 'admin' && course.status === 'published') {
+      return res.status(403).json({ message: "Published courses cannot be deleted by the instructor!" });
+    }
+
+    // CHECK ACTIVE ENROLLMENTS
+    const enrollmentsCount = await enrollments.count({ where: { courseId } });
+    if (enrollmentsCount > 0) {
+      await course.update({ status: 'retired' });
+      return res.json({ message: 'Course has active student enrollments. It has been retired and unlisted from the catalog.' });
+    }
+
+    // DELETE ALL LESSON VIDEOS FROM CLOUDINARY/B2 ASYNC
+    const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
     const allSections = await sections.findAll({ where: { courseId } })
     for (let section of allSections) {
       const allLessons = await lessons.findAll({ where: { sectionId: section.id } })
       for (let lesson of allLessons) {
         if (lesson.videoPublicId) {
-          await cloudinary.uploader.destroy(lesson.videoPublicId, { resource_type: 'video' })
+          const videoUrl = lesson.videoUrl;
+          const videoPublicId = lesson.videoPublicId;
+          setImmediate(async () => {
+            try {
+              await deleteVideoAsset(videoUrl, videoPublicId);
+            } catch (err) {
+              console.error("[Cleanup] Failed to delete lesson video:", err.message);
+            }
+          });
         }
       }
     }
 
     // DELETE THUMBNAIL FROM CLOUDINARY
     if (course.thumbnailPublicId) {
-      await cloudinary.uploader.destroy(course.thumbnailPublicId)
+      const thumbnailPublicId = course.thumbnailPublicId;
+      setImmediate(async () => {
+        try {
+          await cloudinary.uploader.destroy(thumbnailPublicId);
+        } catch (err) {
+          console.error("[Cleanup] Failed to delete thumbnail:", err.message);
+        }
+      });
     }
 
     // DELETE COURSE (CASCADE deletes sections and lessons from DB)
@@ -535,49 +620,101 @@ const submitCourse = async (req, res) => {
       })
     }
 
+    // Check for pending course limit (admins bypass this check)
+    if (req.user?.role !== 'admin') {
+      const maxPendingCourses = isNaN(parseInt(process.env.MAX_PENDING_COURSES)) ? 5 : parseInt(process.env.MAX_PENDING_COURSES);
+      const pendingCoursesCount = await courses.count({
+        where: { teacherId, status: "pending review" }
+      });
+      if (pendingCoursesCount >= maxPendingCourses) {
+        return res.status(400).json({
+          message: "You have reached the maximum limit of courses pending review. Please wait for the administrator to review your existing submissions before submitting this course."
+        });
+      }
+    }
+
     // TOGGLE PUBLISH STATUS
     await course.update({
       status : "pending review"
     })
 
-    // Send course submission email to admins if enabled
-    const fs = require('fs');
-    const path = require('path');
-    const settingsPath = path.join(__dirname, '../config/adminSettings.json');
-    let emailNewCourse = true;
+    // Create Admin Notification
     try {
-        if (fs.existsSync(settingsPath)) {
-            const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
-            emailNewCourse = settings.emailNewCourse !== false;
-        }
-    } catch (e) {
-        // default to true
+        const { admin_notifications, Users } = require("../models");
+        const adminNotification = await admin_notifications.create({
+            title: "New Course Submitted",
+            message: `The course "${course.title_en}" has been submitted for review by ${req.user.fullName || "an instructor"}.`,
+            is_read: false,
+            userId: teacherId,
+            courseId: course.id
+        });
+
+        // Populated emit payload
+        const populatedNotification = await admin_notifications.findOne({
+            where: { id: adminNotification.id },
+            include: [
+                {
+                    model: Users,
+                    as: "user",
+                    attributes: { exclude: ["password"] }
+                },
+                {
+                    model: require("../models").courses,
+                    as: "course",
+                    attributes: ["id", "title_en", "price"]
+                }
+            ]
+        });
+        const { sendAdminNotification } = require("../utils/socket");
+        sendAdminNotification(populatedNotification);
+    } catch (notifErr) {
+        console.error("Failed to create/send admin notification for course submission:", notifErr.message);
     }
 
-    if (emailNewCourse) {
-        const { Users } = require('../models');
-        const admins = await Users.findAll({ where: { role: 'admin' } });
-        const { getAdminCourseSubmissionNotificationEmail } = require('../utils/emailTemplates');
-        const sendEmail = require('../utils/sendEmail');
-        
-        const teacher = await Users.findByPk(teacherId);
+    res.json({ message: 'Course submitted for review successfully!' });
 
-        for (const admin of admins) {
-            if (admin.email) {
-                try {
-                    await sendEmail(
-                        admin.email,
-                        `PlovDev Admin - New Course Submitted for Review`,
-                        getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
-                    );
-                } catch (err) {
-                    console.error("Failed to send admin course submission notification:", err.message);
+    // Send course submission email to admins asynchronously in the background
+    setImmediate(async () => {
+        try {
+            const fs = require('fs');
+            const path = require('path');
+            const settingsPath = path.join(__dirname, '../config/adminSettings.json');
+            let emailNewCourse = true;
+            try {
+                if (fs.existsSync(settingsPath)) {
+                    const settings = JSON.parse(fs.readFileSync(settingsPath, 'utf8'));
+                    emailNewCourse = settings.emailNewCourse !== false;
+                }
+            } catch (e) {
+                // default to true
+            }
+
+            if (emailNewCourse) {
+                const { Users } = require('../models');
+                const admins = await Users.findAll({ where: { role: 'admin' } });
+                const { getAdminCourseSubmissionNotificationEmail } = require('../utils/emailTemplates');
+                const sendEmail = require('../utils/sendEmail');
+                
+                const teacher = await Users.findByPk(teacherId);
+
+                for (const admin of admins) {
+                    if (admin.email) {
+                        try {
+                            await sendEmail(
+                                admin.email,
+                                `PlovDev Admin - New Course Submitted for Review`,
+                                getAdminCourseSubmissionNotificationEmail(admin.fullName, teacher.fullName, course.title_en)
+                            );
+                        } catch (err) {
+                            console.error("Failed to send admin course submission notification:", err.message);
+                        }
+                    }
                 }
             }
+        } catch (emailErr) {
+            console.error("Failed to send admin notifications:", emailErr.message);
         }
-    }
-
-    res.json({ message: 'Course submitted for review successfully!' })
+    });
 
   } catch (error) {
     res.status(500).json({ messageError: error.message })
@@ -600,14 +737,41 @@ const getTeacherCourses = async (req, res) => {
         model : categories , 
         as : "category" , attributes : ["id" , "name" , "iconUrl"],
         through : {attributes : []}
+      },
+      {
+        model: sections,
+        as: 'sections',
+        attributes: ['id'],
+        include: [{
+          model: lessons,
+          as: 'lessons',
+          attributes: ['id', 'duration_secs']
+        }]
       }
     ]
     })
 
+    const coursesWithDuration = teacherCourses.map(course => {
+      let totalSecs = 0;
+      if (course.sections) {
+        course.sections.forEach(sec => {
+          if (sec.lessons) {
+            sec.lessons.forEach(less => {
+              totalSecs += (less.duration_secs || 0);
+            });
+          }
+        });
+      }
+      
+      const courseJson = course.toJSON();
+      courseJson.total_duration_secs = totalSecs;
+      return courseJson;
+    });
+
     res.json({
       message: 'Teacher courses retrieved successfully!',
-      total: teacherCourses.length,
-      courses: teacherCourses
+      total: coursesWithDuration.length,
+      courses: coursesWithDuration
     })
   
   } catch (error) {
@@ -624,17 +788,45 @@ const getTeacherCoursesById = async (req, res) => {
 
     const teacherCourses = await courses.findOne({
       where: { teacherId , id : courseId },
-      include: [{
-        model: Users,
-        as: 'teacher',
-        attributes: ['id', 'fullName', 'userName']
-      },
-      {
-        model : categories , 
-        as : "category" , attributes : ["id" , "name" , "iconUrl"],
-        through : {attributes : []}
-      }
-    ]
+      include: [
+        {
+          model: Users,
+          as: 'teacher',
+          attributes: ['id', 'fullName', 'userName']
+        },
+        {
+          model: categories,
+          as: 'category',
+          attributes: ['id', 'name', 'iconUrl'],
+          through: { attributes: [] }
+        },
+        {
+          model: sections,
+          as: 'sections',
+          attributes: ['id', 'title', 'position'],
+          separate: true,
+          order: [['position', 'ASC']],
+          include: [
+            {
+              model: lessons,
+              as: 'lessons',
+              attributes: ['id', 'title', 'duration_secs', 'is_free_preview', 'position', 'videoUrl', 'videoPublicId'],
+              separate: true,
+              order: [['position', 'ASC']]
+            },
+            {
+              model: Quiz,
+              as: 'quiz',
+              include: [
+                {
+                  model: QuizQuestion,
+                  as: 'questions'
+                }
+              ]
+            }
+          ]
+        }
+      ]
     })
 
     res.json({
@@ -652,9 +844,10 @@ const viewCourseContent = async (req, res) => {
   try {
     const { courseId } = req.params
     const userId = req.user.id
+    const userRole = req.user.role
 
     const course = await courses.findOne({
-      where: { id: courseId, status : "published" },
+      where: { id: courseId, status: { [Op.in]: ["published", "retired"] } },
       include: [
         {
           model: Users,
@@ -678,6 +871,13 @@ const viewCourseContent = async (req, res) => {
 
     if (!course) {
       return res.status(404).json({ message: 'Course not found!' })
+    }
+
+    if (course.status === "retired" && userRole !== 'admin') {
+      const isEnrolled = await enrollments.findOne({ where: { userId, courseId } });
+      if (!isEnrolled) {
+        return res.status(403).json({ message: "This course has been retired and is only accessible to enrolled students." });
+      }
     }
 
     res.json({
@@ -815,6 +1015,55 @@ const createQaPost = async (req, res) => {
       ]
     });
 
+    // Emit Socket.io notifications
+    if (req.io) {
+      // 1. Notify students on same lesson
+      req.io.to(`lesson-${lessonId}`).emit('new-post', newPost);
+
+      // 2. Fetch course information to find the teacher's ID
+      try {
+        const lesson = await lessons.findByPk(lessonId, {
+          include: [{
+            model: sections,
+            as: 'section',
+            include: [{
+              model: courses,
+              as: 'course',
+              attributes: ['id', 'teacherId']
+            }]
+          }]
+        });
+        const teacherId = lesson?.section?.course?.teacherId;
+        if (teacherId) {
+          // Format for teacher's list schema
+          const formattedForTeacher = {
+            id: newPost.id,
+            body: newPost.body,
+            is_answered: newPost.is_answered,
+            createdAt: newPost.createdAt,
+            repliesCount: 0,
+            student: {
+              id: newPost.user?.id,
+              fullName: newPost.user?.fullName || 'Anonymous',
+              email: newPost.user?.email || '',
+              profileUrl: newPost.user?.userProfile?.profileUrl || null
+            },
+            course: {
+              id: lesson?.section?.course?.id,
+              title_en: lesson?.section?.course?.title_en || ''
+            },
+            lesson: {
+              id: lesson?.id,
+              title: lesson?.title || ''
+            }
+          };
+          req.io.to(`teacher-${teacherId}`).emit('new-question', formattedForTeacher);
+        }
+      } catch (err) {
+        console.error("Failed to emit teacher socket event:", err.message);
+      }
+    }
+
     res.status(201).json({
       status: 'success',
       message: 'Question posted successfully.',
@@ -923,10 +1172,372 @@ const createQaReply = async (req, res) => {
       }
     }
 
+    if (req.io) {
+      req.io.to(`thread-${postId}`).emit('new-reply', newReply);
+    }
+
     res.status(201).json({
       status: 'success',
       message: 'Reply posted successfully.',
       data: newReply
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// DELETE A Q&A REPLY
+const deleteQaReply = async (req, res) => {
+  try {
+    const { replyId, postId } = req.params;
+    const userId = req.user.id;
+    const userRole = req.user.role;
+
+    const reply = await QaReply.findByPk(replyId);
+    if (!reply) {
+      return res.status(404).json({ message: "Reply not found!" });
+    }
+
+    const actualPostId = reply.postId || postId;
+
+    // Check if the user is the creator of the parent thread/post (owner of the chat room)
+    const post = await QaPost.findByPk(actualPostId);
+    const isThreadCreator = post && String(post.userId) === String(userId);
+
+    // Teachers/Instructors/Admins can delete anything.
+    // Students can delete if they sent the reply OR if they are the creator of the thread.
+    if (userRole !== "teacher" && userRole !== "admin" && userRole !== "instructor" && 
+        String(reply.userId) !== String(userId) && !isThreadCreator) {
+      return res.status(403).json({ message: "You are not authorized to delete this reply!" });
+    }
+
+    await reply.destroy();
+
+    if (req.io && actualPostId) {
+      req.io.to(`thread-${actualPostId}`).emit('reply-deleted', { replyId, postId: actualPostId });
+      req.io.to(`thread-${actualPostId}`).emit('delete-reply', { replyId, postId: actualPostId });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Reply deleted successfully.'
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// UPDATE A Q&A REPLY (EDIT)
+const updateQaReply = async (req, res) => {
+  try {
+    const { replyId } = req.params;
+    const { text } = req.body;
+    const userId = req.user.id;
+
+    if (!text || text.trim() === "") {
+      return res.status(400).json({ message: "Text content cannot be empty!" });
+    }
+
+    const reply = await QaReply.findByPk(replyId);
+    if (!reply) {
+      return res.status(404).json({ message: "Reply not found!" });
+    }
+
+    // Only the creator of the reply is authorized to edit it
+    if (String(reply.userId) !== String(userId)) {
+      return res.status(403).json({ message: "You are not authorized to edit this reply!" });
+    }
+
+    reply.body = text;
+    reply.text = text;
+    await reply.save();
+
+    if (req.io && reply.postId) {
+      req.io.to(`thread-${reply.postId}`).emit('reply-updated', { 
+        replyId, 
+        postId: reply.postId, 
+        text: reply.text,
+        body: reply.body
+      });
+      req.io.to(`thread-${reply.postId}`).emit('update-reply', { 
+        replyId, 
+        postId: reply.postId, 
+        text: reply.text,
+        body: reply.body
+      });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Reply updated successfully.',
+      data: reply
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// UPDATE A Q&A POST (EDIT MAIN QUESTION)
+const updateQaPost = async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const { body } = req.body;
+    const userId = req.user.id;
+
+    if (!body || body.trim() === "") {
+      return res.status(400).json({ message: "Question content cannot be empty!" });
+    }
+
+    const post = await QaPost.findByPk(postId);
+    if (!post) {
+      return res.status(404).json({ message: "Question not found!" });
+    }
+
+    // Only the creator of the question is authorized to edit it
+    if (String(post.userId) !== String(userId)) {
+      return res.status(403).json({ message: "You are not authorized to edit this question!" });
+    }
+
+    post.body = body;
+    await post.save();
+
+    if (req.io) {
+      req.io.to(`thread-${postId}`).emit('thread-updated', { 
+        postId, 
+        body: post.body 
+      });
+      req.io.to(`thread-${postId}`).emit('update-thread', { 
+        postId, 
+        body: post.body 
+      });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Question updated successfully.',
+      data: post
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// DELETE A Q&A POST/THREAD
+const deleteQuestionThread = async (req, res) => {
+  try {
+    const { postId } = req.params;
+    const userId = req.user.id;
+    const userRole = req.user.role;
+
+    const post = await QaPost.findByPk(postId);
+    if (!post) {
+      return res.status(404).json({ message: "Question not found!" });
+    }
+
+    // Teachers/Instructors/Admins can delete any thread.
+    // Students can delete the thread if they are the creator.
+    if (userRole !== "teacher" && userRole !== "admin" && userRole !== "instructor" && String(post.userId) !== String(userId)) {
+      return res.status(403).json({ message: "You are not authorized to delete this discussion!" });
+    }
+
+    // Delete all replies first
+    await QaReply.destroy({ where: { postId } });
+
+    // Delete the post
+    await post.destroy();
+
+    if (req.io) {
+      req.io.to(`thread-${postId}`).emit('thread-deleted', { postId });
+      req.io.to(`thread-${postId}`).emit('post-deleted', { postId });
+    }
+
+    res.status(200).json({
+      status: 'success',
+      message: 'Discussion deleted successfully.'
+    });
+  } catch (error) {
+    res.status(500).json({ messageError: error.message });
+  }
+};
+
+// ─────────────────────────────────────────────────────────────────────────────
+// ASYNC COURSE CREATION (background file uploads)
+// POST /api/v1/courses/async-create
+//
+// Accepts a single multipart request with:
+//   - meta      : JSON string with all course/section/lesson metadata
+//   - thumbnail : (optional) image file
+//   - video_0, video_1, ... : (optional) lesson video files in order
+//
+// Responds immediately with { jobId, courseId } so the user can navigate away.
+// All Cloudinary uploads happen in the background via setImmediate().
+// ─────────────────────────────────────────────────────────────────────────────
+const { processUploadJob } = require("../utils/backgroundUpload");
+const { UploadJob } = require("../models");
+const crypto = require("crypto");
+
+const createCourseAsync = async (req, res) => {
+  try {
+    const teacherId = req.user.id;
+
+    // Parse metadata JSON from the 'meta' form field
+    let meta;
+
+    try {
+      meta = JSON.parse(req.body.meta || "{}");
+    } catch {
+      return res.status(400).json({ message: "Invalid metadata JSON in 'meta' field" });
+    }
+
+    const { course: courseMeta = {}, sections: sectionsMeta = [], submitForReview = true } = meta;
+
+    // Check for pending course limit (admins bypass this check, and drafts bypass this check)
+    if (req.user?.role !== 'admin' && submitForReview) {
+      const maxPendingCourses = isNaN(parseInt(process.env.MAX_PENDING_COURSES)) ? 5 : parseInt(process.env.MAX_PENDING_COURSES);
+      const pendingCoursesCount = await courses.count({
+        where: { teacherId, status: "pending review" }
+      });
+      if (pendingCoursesCount >= maxPendingCourses) {
+        return res.status(400).json({
+          message: "You have reached the maximum limit of courses pending review. Please wait for the administrator to review your existing submissions before creating a new course."
+        });
+      }
+    }
+
+    if (!courseMeta.title_en || !courseMeta.title_en.trim()) {
+      return res.status(400).json({ message: "Course title is required!" });
+    }
+
+    const parsedPrice = courseMeta.price ? parseFloat(courseMeta.price) : 0;
+    const parsedOriginalPrice = courseMeta.original_price ? parseFloat(courseMeta.original_price) : 0;
+
+    // ── Create Course in DB (no files yet — thumbnail/video URLs come later) ─
+    const course = await courses.create({
+      title_en: courseMeta.title_en.trim(),
+      description: courseMeta.description || null,
+      what_you_learn: courseMeta.what_you_learn || null,
+      price: parsedPrice,
+      original_price: parsedOriginalPrice,
+      status: "draft",
+      teacherId,
+      meta_title: courseMeta.meta_title || null,
+      meta_keywords: courseMeta.meta_keywords || null,
+      meta_description: courseMeta.meta_description || null,
+    });
+
+    if (courseMeta.category_id) {
+      await course_categories.create({
+        courseId: course.id,
+        categoryId: parseInt(courseMeta.category_id),
+      });
+    }
+
+    // ── Create Sections & Lessons in DB ──────────────────────────────────────
+    // videoTasks maps videoIndex → lessonId for the background worker
+    const videoTasks = [];
+
+    for (let i = 0; i < sectionsMeta.length; i++) {
+      const secMeta = sectionsMeta[i];
+
+      const { sections: sectionsModel } = require("../models");
+
+      const section = await sectionsModel.create({
+        title: secMeta.title || `Section ${i + 1}`,
+        position: i + 1,
+        courseId: course.id,
+      });
+
+      for (let j = 0; j < (secMeta.lessons || []).length; j++) {
+        const lessMeta = secMeta.lessons[j];
+
+        const lesson = await lessons.create({
+          title: lessMeta.title || `Lesson ${j + 1}`,
+          is_free_preview: lessMeta.is_free_preview === true || lessMeta.is_free_preview === "true",
+          position: j + 1,
+          sectionId: section.id,
+          videoUrl: lessMeta.videoUrl || null,
+          videoPublicId: lessMeta.videoPublicId || null,
+          duration_secs: lessMeta.duration_secs ? parseInt(lessMeta.duration_secs) : 0,
+        });
+
+        // If this lesson has a video file, and has not been pre-uploaded, register it for the background worker
+        if (lessMeta.hasVideo && !lessMeta.videoUrl && lessMeta.videoIndex !== null && lessMeta.videoIndex !== undefined) {
+          const videoKey = `video_${lessMeta.videoIndex}`;
+          const videoFile = req.files?.[videoKey]?.[0];
+          if (videoFile) {
+            videoTasks.push({
+              lessonId: lesson.id,
+              filePath: videoFile.path,
+              title: lesson.title,
+              duration_secs: lessMeta.duration_secs ? parseInt(lessMeta.duration_secs) : 0,
+            });
+          }
+        }
+      }
+
+      // ── Create Quiz for this section if it has one ──────────────────────────
+      if (secMeta.quiz && Array.isArray(secMeta.quiz.questions) && secMeta.quiz.questions.length > 0) {
+        const { Quiz, QuizQuestion } = require("../models");
+        const quiz = await Quiz.create({
+          title: secMeta.quiz.title || "Quiz Title",
+          sectionId: section.id,
+          courseId: course.id,
+        });
+        const questionsToInsert = secMeta.quiz.questions.map((q) => ({
+          question: q.question,
+          options: q.options,         // JSONB — pass array directly, no JSON.stringify
+          correct_answer: q.correct_answer,
+          explanation: q.explanation || "",
+          position: q.position,
+          quizId: quiz.id,
+        }));
+        await QuizQuestion.bulkCreate(questionsToInsert);
+      }
+    }
+
+    // ── Create Upload Job record ──────────────────────────────────────────────
+    const jobId = crypto.randomUUID();
+    await UploadJob.create({
+      id: jobId,
+      userId: teacherId,
+      courseId: course.id,
+      status: "pending",
+      progress: 0,
+      message: "Queued for upload...",
+    });
+
+    // ── Respond immediately — user can navigate away now ─────────────────────
+    res.status(202).json({
+      message: "Course created! Files are uploading in the background.",
+      jobId,
+      courseId: course.id,
+    });
+
+    // ── Launch background worker after response is flushed ───────────────────
+    const thumbnailFile = req.files?.thumbnail?.[0];
+    let thumbnailBuffer = null;
+    if (thumbnailFile) {
+      if (thumbnailFile.buffer) {
+        thumbnailBuffer = thumbnailFile.buffer;
+      } else if (thumbnailFile.path) {
+        try {
+          const fs = require("fs");
+          thumbnailBuffer = fs.readFileSync(thumbnailFile.path);
+          fs.unlink(thumbnailFile.path, (err) => {
+            if (err) console.error("[createCourseAsync] Failed to delete temp thumbnail file:", err.message);
+          });
+        } catch (err) {
+          console.error("[createCourseAsync] Failed to read thumbnail file from disk:", err.message);
+        }
+      }
+    }
+    const io = req.io;
+
+    setImmediate(() => {
+      processUploadJob(jobId, teacherId, course.id, thumbnailBuffer, videoTasks, io, submitForReview)
+        .catch((err) => {
+          console.error("[createCourseAsync] Background worker crash:", err.message);
+        });
     });
   } catch (error) {
     res.status(500).json({ messageError: error.message });
@@ -947,5 +1558,11 @@ module.exports = {
   viewLandingPage,
   getLessonQaPosts,
   createQaPost,
-  createQaReply
+  createQaReply,
+  deleteQaReply,
+  updateQaReply,
+  updateQaPost,
+  deleteQuestionThread,
+  createCourseAsync,
 };
+

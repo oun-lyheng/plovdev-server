@@ -1,28 +1,106 @@
 require('dotenv').config();
-
+const logger = require('./src/utils/logger');
 const express = require('express')
 const morgan = require('morgan');
 const passport = require("passport") ;
 const { Op } = require('sequelize');
-const { refreshTokens } = require('./src/models');
+const { sequelize, refreshTokens } = require('./src/models');
 const cron = require('node-cron');
 const cors =  require("cors")
 const cookieParser = require("cookie-parser")
 require("./src/config/passport")
-const { startPayoutCron } = require('./src/utils/payoutCron');
+const { startPayoutCron, runPayoutsCalculationJob } = require('./src/utils/payoutCron');
+const http = require('http');
+const { initSocket } = require('./src/utils/socket');
 
 const app = express()
-app.use(express.json())
+// Note: helmet removed — its X-Frame-Options: SAMEORIGIN breaks ABA PayWay plugin
+
+const server = http.createServer(app);
+const io = initSocket(server);
+
+// Share io instance with all requests
+app.use((req, res, next) => {
+  req.io = io;
+  next();
+});
+
+io.on('connection', (socket) => {
+  console.log('Client connected to socket:', socket.id);
+
+  socket.on('join-thread', (postId) => {
+    socket.join(`thread-${postId}`);
+    console.log(`Socket ${socket.id} joined room thread-${postId}`);
+  });
+
+  socket.on('leave-thread', (postId) => {
+    socket.leave(`thread-${postId}`);
+    console.log(`Socket ${socket.id} left room thread-${postId}`);
+  });
+
+  socket.on('join-lesson', (lessonId) => {
+    socket.join(`lesson-${lessonId}`);
+    console.log(`Socket ${socket.id} joined room lesson-${lessonId}`);
+  });
+
+  socket.on('leave-lesson', (lessonId) => {
+    socket.leave(`lesson-${lessonId}`);
+    console.log(`Socket ${socket.id} left room lesson-${lessonId}`);
+  });
+
+  socket.on('join-teacher', (teacherId) => {
+    socket.join(`teacher-${teacherId}`);
+    console.log(`Socket ${socket.id} joined room teacher-${teacherId}`);
+  });
+
+  socket.on('leave-teacher', (teacherId) => {
+    socket.leave(`teacher-${teacherId}`);
+    console.log(`Socket ${socket.id} left room teacher-${teacherId}`);
+  });
+
+  socket.on('disconnect', () => {
+    console.log('Client disconnected from socket:', socket.id);
+  });
+});
+
+app.use(express.json({
+  limit: '10mb',
+  verify: (req, res, buf) => {
+    req.rawBody = buf;
+  }
+}));
+app.use(express.urlencoded({ limit: '10mb', extended: true }));
 app.use(morgan('dev'));
 app.use(passport.initialize())
 app.use(cookieParser()); 
 const port = process.env.PORT || 3000;
 
+const allowedOrigins = [
+  process.env.FRONTEND_URL,
+  process.env.NGROK_URL,
+  'http://localhost:5173',
+  'http://127.0.0.1:5173',
+  'http://localhost:5174',
+  'http://127.0.0.1:5174',
+  'http://localhost:3000',
+  'http://127.0.0.1:3000'
+].filter(Boolean).map(url => url.trim().replace(/\/$/, ""));
+
 app.use(cors({
-  origin: [process.env.FRONTEND_URL , process.env.NGROK_URL] ,
+  origin: (origin, callback) => {
+    if (!origin) return callback(null, true);
+    const normalizedOrigin = origin.trim().replace(/\/$/, "");
+    if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev') || normalizedOrigin.endsWith('.vercel.app')) {
+      callback(null, true);
+    } else {
+      console.warn(`Origin blocked by CORS: ${origin}`);
+      callback(new Error('Not allowed by CORS'));
+    }
+  },
   credentials: true,
   methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE'],
-  exposedHeaders: ['Authorization']
+  exposedHeaders: ['Authorization'],
+  maxAge: 86400
 }));
 
 app.set("trust proxy" , 1)
@@ -86,6 +164,16 @@ app.use('/api/v1', jobListingRoutes);
 const favoriteRoutes = require('./src/routes/Favorite.routes');
 app.use('/api/v1', favoriteRoutes);
 
+const uploadJobRoutes = require('./src/routes/UploadJob.route');
+app.use('/api/v1', uploadJobRoutes);
+
+const uploadRoutes = require('./src/routes/Upload.route');
+app.use('/api/v1', uploadRoutes);
+
+const reviewRoutes = require('./src/routes/Review.routes');
+app.use('/api/v1', reviewRoutes);
+
+
 
 // TESTING THE BACKEND HEALTH
 app.get("/health" , (req , res) => {
@@ -114,21 +202,25 @@ app.get("/" , (req , res) => {
 
 // CLEAUP EXPIRED TOKENS EVERY AT MIDNIGHT
 // THIS ONE IS IS USE FOR TO DELETE THE TOKEN THAT HAS BEEN EXPIRED
-cron.schedule('0 0 * * *', async () => {
-  try {
-    const deleted = await refreshTokens.destroy({
-      where: {
-        [Op.or]: [
-          { expireAt: { [Op.lt]: new Date() } }, // expired
-          { is_revoked: true }                    // revoked but not expired yet
-        ]
-      }
-    });
-    console.log(`Cleaned up ${deleted} tokens`);
-  } catch (error) {
-    console.error('Cleanup failed:', error.message);
-  }
-});
+const isFirstInstance = process.env.NODE_APP_INSTANCE === undefined || process.env.NODE_APP_INSTANCE === '0';
+
+if (isFirstInstance) {
+  cron.schedule('0 0 * * *', async () => {
+    try {
+      const deleted = await refreshTokens.destroy({
+        where: {
+          [Op.or]: [
+            { expireAt: { [Op.lt]: new Date() } }, // expired
+            { is_revoked: true }                    // revoked but not expired yet
+          ]
+        }
+      });
+      console.log(`Cleaned up ${deleted} tokens`);
+    } catch (error) {
+      console.error('Cleanup failed:', error.message);
+    }
+  });
+}
 
 
 //  GLOBAL ERROR HANDLING MIDDLEWARE 
@@ -152,9 +244,35 @@ app.use((err, req, res, next) => {
   });
 });
 
-// Start background monthly payout scheduler
-startPayoutCron();
+// Sync courses totalStudents count on startup
+const syncCourseStudentCounts = async () => {
+  try {
+    await sequelize.query(`
+      UPDATE "courses"
+      SET "totalStudents" = (
+        SELECT COALESCE(COUNT(*), 0)
+        FROM "enrollments"
+        WHERE "enrollments"."courseId" = "courses"."id"
+      );
+    `);
+    logger.info("Synchronized courses totalStudents counts with enrollments table.");
+  } catch (error) {
+    logger.error("Failed to synchronize course student counts: " + error.message);
+  }
+};
 
-app.listen(port, () => {
-  console.log(`Running on port: ${port}`)
-})
+// Start background monthly payout scheduler and run on startup for instant updates
+if (isFirstInstance) {
+  startPayoutCron();
+  runPayoutsCalculationJob();
+} else {
+  logger.info(`[Startup] Skipping background crons and startup payout calculation on PM2 instance ${process.env.NODE_APP_INSTANCE}`);
+}
+
+if (process.env.NODE_ENV !== "test") {
+  server.listen(port, () => {
+    logger.info(`Running on port: ${port}`)
+  })
+}
+
+module.exports = { app, server };

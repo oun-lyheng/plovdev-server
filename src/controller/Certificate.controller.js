@@ -1,5 +1,6 @@
-const { Certificate, courses, Users, user_profiles } = require('../models');
+const { Certificate, courses, Users, user_profiles, course_progress } = require('../models');
 const AppError = require('../utils/appError');
+const { v4: uuidv4 } = require('uuid');
 
 // ─────────────────────────────────────────────────────────────────────────────
 //  CERTIFICATES
@@ -30,7 +31,7 @@ const getMyCertificates = async (req, res) => {
         model: courses,
         as: 'course',
         // Fields needed to render the certificate card on the "My Learning → Certificate" tab
-        attributes: ['id', 'title_en', 'thumbnailUrl', 'total_duration_secs'],
+        attributes: ['id', 'title_en', 'description', 'thumbnailUrl', 'total_duration_secs'],
         include: [
           {
             // Include the course instructor's info — shown as "Instructor: <name>" on cert

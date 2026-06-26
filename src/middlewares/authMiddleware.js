@@ -1,5 +1,18 @@
 const jwt = require("jsonwebtoken");
 const { Users, enrollments } = require("../models"); // top-level import (not per-request)
+const Redis = require("ioredis");
+
+let redisClient = null;
+if (process.env.REDIS_URL) {
+  try {
+    redisClient = new Redis(process.env.REDIS_URL);
+    redisClient.on("error", (err) => {
+      console.error("[Auth Middleware Redis Error]:", err.message);
+    });
+  } catch (err) {
+    console.error("[Auth Middleware] Redis connection failed:", err.message);
+  }
+}
 
 // ─── AUTHENTICATE TOKEN ───────────────────────────────────────────────────────
 const authenticateToken = async (req, res, next) => {
@@ -23,8 +36,20 @@ const authenticateToken = async (req, res, next) => {
       return res.status(401).json({ message: "Invalid or expired token!" });
     }
 
+    // Check JWT blacklist in Redis
+    if (redisClient) {
+      try {
+        const isBlacklisted = await redisClient.get(`blacklist:${token}`);
+        if (isBlacklisted) {
+          return res.status(401).json({ message: "Token is invalid or expired (logged out)!" });
+        }
+      } catch (err) {
+        console.error("[Auth Middleware] Blacklist check failed:", err.message);
+      }
+    }
+
     const user = await Users.findByPk(decoded.id, {
-      attributes: ["id", "is_active", "is_blocked", "role"],
+      attributes: ["id", "is_active", "is_blocked", "role", "fullName", "userName", "password_changed_at"],
     });
 
     if (!user) {
@@ -35,9 +60,20 @@ const authenticateToken = async (req, res, next) => {
       return res.status(403).json({ message: "Your account has been suspended!" });
     }
 
+    // Reject access tokens issued BEFORE a password change / reset
+    // JWT iat is in seconds; password_changed_at is a JS Date (ms)
+    if (user.password_changed_at) {
+      const tokenIssuedAt = decoded.iat * 1000;
+      if (tokenIssuedAt < user.password_changed_at.getTime()) {
+        return res.status(401).json({ message: "Session expired. Please login again." });
+      }
+    }
+
     req.user = {
       id: decoded.id,
       role: user.role,
+      fullName: user.fullName,
+      userName: user.userName,
     };
 
     next();
@@ -81,9 +117,30 @@ const isEnrolled = async (req, res, next) => {
   }
 };
 
+const isInstructor = async (req, res, next) => {
+  try {
+    if (!req.user) {
+      return res.status(401).json({ message: "Unauthorized!" });
+    }
+    // Admins bypass instructor checks
+    if (req.user.role === 'admin') {
+      return next();
+    }
+    const { user_profiles } = require("../models");
+    const profile = await user_profiles.findOne({ where: { userId: req.user.id } });
+    if (!profile || !profile.is_verified) {
+      return res.status(403).json({ message: "Access denied! Instructor verification required." });
+    }
+    next();
+  } catch {
+    res.status(500).json({ message: "Internal server error" });
+  }
+};
+
 module.exports = {
   authenticateToken,
   authorizeRoles,
   isAdmin,
   isEnrolled,
+  isInstructor,
 };

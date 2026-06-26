@@ -11,6 +11,8 @@ module.exports = (sequelize, DataTypes) => {
      */
     static associate(models) {
       this.hasMany(models.FavoriteJob, { foreignKey: 'jobId', as: 'favorites' });
+      this.belongsTo(models.Users, { foreignKey: 'userId', as: 'creator' });
+      this.hasMany(models.JobApplication, { foreignKey: 'jobId', as: 'applications' });
     }
   }
   JobListing.init({
@@ -20,8 +22,8 @@ module.exports = (sequelize, DataTypes) => {
     emp_type: DataTypes.STRING,
     description: DataTypes.TEXT,
     location: DataTypes.STRING,
-    salary_min: DataTypes.DECIMAL(10 , 2),
-    salary_max: DataTypes.DECIMAL(10 , 2),
+    salary_min: DataTypes.DECIMAL(10, 2),
+    salary_max: DataTypes.DECIMAL(10, 2),
     skills: DataTypes.JSONB,
     experience: DataTypes.STRING,
     contact_email: DataTypes.STRING,
@@ -31,12 +33,19 @@ module.exports = (sequelize, DataTypes) => {
     rejectedAt: DataTypes.DATE,
     publishedAt: DataTypes.DATE,
     status: {
-     type : DataTypes.ENUM("pending review" , "published" , "rejected"),
-     defaultValue  : 'pending review' 
-    } ,
+      type: DataTypes.ENUM("draft", "pending review", "published", "rejected"),
+      defaultValue: 'pending review'
+    },
     open_positions: DataTypes.INTEGER,
     company_logo: DataTypes.STRING,
-    expires_at: DataTypes.DATE
+    expires_at: DataTypes.DATE,
+    userId: {
+      type: DataTypes.INTEGER,
+      references: {
+        model: 'Users',
+        key: 'id'
+      }
+    }
   }, {
     sequelize,
     modelName: 'JobListing',

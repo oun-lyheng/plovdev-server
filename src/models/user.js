@@ -51,6 +51,14 @@ module.exports = (sequelize, DataTypes) => {
         foreignKey: "userId",
         as: "wishlist",
       });
+      this.hasMany(models.JobListing, {
+        foreignKey: "userId",
+        as: "jobListings",
+      });
+      this.hasMany(models.JobApplication, {
+        foreignKey: "userId",
+        as: "jobApplications",
+      });
     }
   }
 
@@ -104,6 +112,11 @@ module.exports = (sequelize, DataTypes) => {
       role: {
         type: DataTypes.ENUM("admin" , "user"),
         defaultValue: "user",
+      },
+      password_changed_at: {
+        type: DataTypes.DATE,
+        allowNull: true,
+        defaultValue: null,
       },
     },
     {
