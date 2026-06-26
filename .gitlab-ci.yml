@@ -52,11 +52,9 @@ test:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
     - if: $CI_COMMIT_BRANCH == "develop"
     - if: $CI_COMMIT_BRANCH == "main"
-  cache:
-    paths:
-      - node_modules/
-    policy: pull
   script:
+    - echo " Installing dependencies..."
+    - npm ci
     - echo " Running tests..."
     - npm test
     - echo " Tests passed."
