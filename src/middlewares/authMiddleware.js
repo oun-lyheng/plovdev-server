@@ -6,6 +6,9 @@ let redisClient = null;
 if (process.env.REDIS_URL) {
   try {
     redisClient = new Redis(process.env.REDIS_URL);
+    redisClient.on("error", (err) => {
+      console.error("[Auth Middleware Redis Error]:", err.message);
+    });
   } catch (err) {
     console.error("[Auth Middleware] Redis connection failed:", err.message);
   }

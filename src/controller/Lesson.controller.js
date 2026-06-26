@@ -28,8 +28,8 @@ const createLesson = async (req, res) => {
       return res.status(404).json({ message: 'Course not found!' });
     }
 
-    let videoUrl = null;
-    let videoPublicId = null;
+    let videoUrl = req.body.videoUrl || null;
+    let videoPublicId = req.body.videoPublicId || null;
     let duration_secs = req.body.duration_secs ? parseInt(req.body.duration_secs) : 0;
 
     if (req.file) {
@@ -112,8 +112,8 @@ const updateLesson = async (req, res) => {
       return res.status(404).json({ message: 'Course not found!' });
     }
 
-    let videoUrl = lesson.videoUrl;
-    let videoPublicId = lesson.videoPublicId;
+    let videoUrl = req.body.videoUrl !== undefined ? req.body.videoUrl : lesson.videoUrl;
+    let videoPublicId = req.body.videoPublicId !== undefined ? req.body.videoPublicId : lesson.videoPublicId;
     let duration_secs = req.body.duration_secs ? parseInt(req.body.duration_secs) : lesson.duration_secs;
 
     if (req.file) {
@@ -133,6 +133,10 @@ const updateLesson = async (req, res) => {
       videoPublicId = result.public_id;
       if (result.duration) {
         duration_secs = Math.round(result.duration);
+      }
+    } else if (req.body.videoUrl && req.body.videoUrl !== lesson.videoUrl) {
+      if (lesson.videoPublicId) {
+        await deleteVideoAsset(lesson.videoUrl, lesson.videoPublicId);
       }
     }
 

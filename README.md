@@ -98,6 +98,11 @@ The application relies on the following configurations in your .env file:
 | | `ABA_PAYWAY_API_KEY` | Secret Key used to generate transaction hashes |
 | **Telegram Bot** | `TELEGRAM_BOT_TOKEN` | Token provided by BotFather |
 | | `TELEGRAM_WEBHOOK_URL`| Destination endpoint for job parsing alerts |
+| **Backblaze B2** | `B2_KEY_ID` | Backblaze B2 Application Key ID |
+| | `B2_APPLICATION_KEY` | Backblaze B2 Application Key |
+| | `B2_BUCKET_NAME` | Backblaze B2 bucket name |
+| | `B2_REGION` | Backblaze B2 bucket region (e.g., `eu-central-003`) |
+| | `B2_CDN_URL` | Optional custom CDN domain for serving files (e.g., `https://videos.plovdev.site`) |
 | **PM2 Plus** | `PM2_PUBLIC_KEY` | Keymetrics monitoring public key (optional) |
 | | `PM2_SECRET_KEY` | Keymetrics monitoring private key (optional) |
 

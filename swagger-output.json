@@ -1249,6 +1249,9 @@
               "properties": {
                 "receipt_url": {
                   "example": "any"
+                },
+                "amountPaid": {
+                  "example": "any"
                 }
               }
             }
@@ -3174,6 +3177,12 @@
             "schema": {
               "type": "object",
               "properties": {
+                "videoUrl": {
+                  "example": "any"
+                },
+                "videoPublicId": {
+                  "example": "any"
+                },
                 "duration_secs": {
                   "example": "any"
                 },
@@ -3280,6 +3289,12 @@
             "schema": {
               "type": "object",
               "properties": {
+                "videoUrl": {
+                  "example": "any"
+                },
+                "videoPublicId": {
+                  "example": "any"
+                },
                 "duration_secs": {
                   "example": "any"
                 },
@@ -4757,6 +4772,53 @@
           },
           "404": {
             "description": "Not Found"
+          },
+          "500": {
+            "description": "Internal Server Error"
+          }
+        }
+      }
+    },
+    "/api/v1/uploads/presigned-url": {
+      "post": {
+        "tags": [
+          "Upload"
+        ],
+        "description": "",
+        "parameters": [
+          {
+            "name": "authorization",
+            "in": "header",
+            "type": "string"
+          },
+          {
+            "name": "body",
+            "in": "body",
+            "schema": {
+              "type": "object",
+              "properties": {
+                "filename": {
+                  "example": "any"
+                },
+                "contentType": {
+                  "example": "any"
+                }
+              }
+            }
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "OK"
+          },
+          "400": {
+            "description": "Bad Request"
+          },
+          "401": {
+            "description": "Unauthorized"
+          },
+          "403": {
+            "description": "Forbidden"
           },
           "500": {
             "description": "Internal Server Error"

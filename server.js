@@ -14,11 +14,7 @@ const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
 const app = express()
-const helmet = require('helmet')
-
-app.use(helmet({
-  contentSecurityPolicy: false
-}))
+// Note: helmet removed — its X-Frame-Options: SAMEORIGIN breaks ABA PayWay plugin
 
 const server = http.createServer(app);
 const io = initSocket(server);
@@ -94,7 +90,7 @@ app.use(cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
     const normalizedOrigin = origin.trim().replace(/\/$/, "");
-    if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev')) {
+    if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev') || normalizedOrigin.endsWith('.vercel.app')) {
       callback(null, true);
     } else {
       console.warn(`Origin blocked by CORS: ${origin}`);
@@ -170,6 +166,9 @@ app.use('/api/v1', favoriteRoutes);
 
 const uploadJobRoutes = require('./src/routes/UploadJob.route');
 app.use('/api/v1', uploadJobRoutes);
+
+const uploadRoutes = require('./src/routes/Upload.route');
+app.use('/api/v1', uploadRoutes);
 
 const reviewRoutes = require('./src/routes/Review.routes');
 app.use('/api/v1', reviewRoutes);

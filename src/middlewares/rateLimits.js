@@ -6,6 +6,9 @@ let rateLimitStore;
 if (process.env.REDIS_URL) {
   try {
     const client = new Redis(process.env.REDIS_URL);
+    client.on("error", (err) => {
+      console.error("[RateLimiter Redis Error]:", err.message);
+    });
     rateLimitStore = new RedisStore({
       sendCommand: (...args) => client.call(...args),
     });
