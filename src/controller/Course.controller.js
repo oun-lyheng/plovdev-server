@@ -355,12 +355,15 @@ const viewLandingPage = async (req, res) => {
       }
     });
 
-    // Instructors = Users with role 'user' who have created courses
+    // Instructors = Users who have a verified profile OR who have created a course
     const totalInstructors = await Users.count({
       where: {
-        role: 'user',
         id: {
-          [Op.in]: sequelize.literal('(SELECT DISTINCT "teacherId" FROM "courses")')
+          [Op.in]: sequelize.literal(`(
+            SELECT "userId" FROM "user_profiles" WHERE "is_verified" = true
+            UNION
+            SELECT DISTINCT "teacherId" FROM "courses" WHERE "teacherId" IS NOT NULL
+          )`)
         }
       }
     });
