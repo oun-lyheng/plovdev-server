@@ -4,9 +4,9 @@ const { Users } = require('../models'); // Path to your Sequelize models
 const { generateUsername } = require('../utils/generateForUser');
 
 passport.use(new GoogleStrategy({
-    clientID: process.env.GOOGLE_CLIENT_ID,
-    clientSecret: process.env.GOOGLE_CLIENT_SECRET,
-    callbackURL: process.env.GOOGLE_CALLBACK_URL
+    clientID: process.env.GOOGLE_CLIENT_ID || 'dummy-client-id',
+    clientSecret: process.env.GOOGLE_CLIENT_SECRET || 'dummy-client-secret',
+    callbackURL: process.env.GOOGLE_CALLBACK_URL || 'http://localhost:5000/callback'
   },
   async (accessToken, refreshToken, profile, done) => {
     try {
