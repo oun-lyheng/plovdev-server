@@ -75,8 +75,14 @@ app.use(passport.initialize())
 app.use(cookieParser()); 
 const port = process.env.PORT || 3000;
 
+const frontendUrl = process.env.FRONTEND_URL;
+const wwwFrontendUrl = frontendUrl 
+  ? (frontendUrl.includes('://www.') ? frontendUrl.replace('://www.', '://') : frontendUrl.replace('://', '://www.')) 
+  : null;
+
 const allowedOrigins = [
-  process.env.FRONTEND_URL,
+  frontendUrl,
+  wwwFrontendUrl,
   process.env.NGROK_URL,
   'http://localhost:5173',
   'http://127.0.0.1:5173',
