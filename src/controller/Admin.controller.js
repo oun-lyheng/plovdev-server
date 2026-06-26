@@ -980,6 +980,33 @@ const rejectPayout = async (req, res) => {
     });
 };
 
+// Reset Teacher Payout to PENDING
+const resetPayout = async (req, res) => {
+    const { id } = req.params;
+
+    const payout = await TeacherPayout.findByPk(id);
+
+    if (!payout) {
+        throw new AppError('Payout request not found', 404);
+    }
+
+    await payout.update({
+        status: 'PENDING'
+    });
+
+    // Create Then Fetch Pattern
+    const updatedPayout = await TeacherPayout.findOne({
+        where: { id },
+        include: [{ model: Users, as: 'teacher', attributes: ['id', 'fullName', 'userName'] }]
+    });
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Payout request reset to pending successfully',
+        data: updatedPayout
+    });
+};
+
 // Get All Payout Requests Pending Review
 const getPendingPayouts = async (req, res) => {
     const pendingPayouts = await TeacherPayout.findAll({
@@ -1542,6 +1569,7 @@ module.exports = {
     getPendingCourses,
     approvePayout,
     rejectPayout,
+    resetPayout,
     getPendingPayouts,
     getAdminPayments,
     getAdminPayouts,
