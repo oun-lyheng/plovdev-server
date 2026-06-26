@@ -18,6 +18,7 @@ const {
     getPendingCourses,
     approvePayout,
     rejectPayout,
+    resetPayout,
     getPendingPayouts,
     getAdminPayments,
     getAdminPayouts,
@@ -80,5 +81,6 @@ router.delete('/courses/:id/purge', /* #swagger.tags = ['Admin'] */ authenticate
 router.get('/payouts/pending', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getPendingPayouts);
 router.patch('/payouts/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, uploadToProfile.single('receipt'), approvePayout);
 router.patch('/payouts/:id/reject', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, rejectPayout);
+router.patch('/payouts/:id/reset', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, resetPayout);
 
 module.exports = router;
