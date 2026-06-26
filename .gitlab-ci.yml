@@ -54,9 +54,9 @@ test:
     - if: $CI_COMMIT_BRANCH == "main"
   script:
     - echo " Installing dependencies..."
-    - npm ci
+    - NODE_ENV=development npm ci
     - echo " Running tests..."
-    - npm test
+    - NODE_ENV=test npm test
     - echo " Tests passed."
 
 # ── DEPLOY ────────────────────────────────────────────────────────────────────
