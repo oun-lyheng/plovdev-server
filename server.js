@@ -90,7 +90,7 @@ app.use(cors({
   origin: (origin, callback) => {
     if (!origin) return callback(null, true);
     const normalizedOrigin = origin.trim().replace(/\/$/, "");
-    if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev')) {
+    if (allowedOrigins.includes(normalizedOrigin) || normalizedOrigin.endsWith('.ngrok-free.dev') || normalizedOrigin.endsWith('.vercel.app')) {
       callback(null, true);
     } else {
       console.warn(`Origin blocked by CORS: ${origin}`);
