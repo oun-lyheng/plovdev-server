@@ -57,6 +57,10 @@ module.exports = (sequelize, DataTypes) => {
         type: DataTypes.BOOLEAN,
         defaultValue: false,
       },
+      recruiter_setup_completed: {
+        type: DataTypes.BOOLEAN,
+        defaultValue: false,
+      },
       github_url: DataTypes.STRING,
       userId: {
         type: DataTypes.INTEGER,

@@ -13,6 +13,8 @@ module.exports = {
       onDelete: 'CASCADE',
       onUpdate: 'CASCADE'
     });
+    // Add raw SQL to guarantee that the NOT NULL constraint is dropped in PostgreSQL
+    await queryInterface.sequelize.query('ALTER TABLE "admin_notifications" ALTER COLUMN "courseId" DROP NOT NULL');
   },
 
   async down(queryInterface, Sequelize) {
