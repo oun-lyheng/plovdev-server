@@ -924,7 +924,7 @@ const createPaymentIntent = async (req, res) => {
         const paymentIntent = await stripe.paymentIntents.create({
             amount: Math.round(stripeAmount * 100),
             currency: "usd",
-            payment_method_types: ["card"],
+            automatic_payment_methods: { enabled: true },
             metadata: {
                 userId: userId.toString(),
                 courseId: courseId ? courseId.toString() : ""
