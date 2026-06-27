@@ -882,8 +882,8 @@ const loginWIthGoogle = async (req, res) => {
     // Set access token as httpOnly cookie (avoids exposing it in URL)
     res.cookie("oauthToken", accessToken, {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      secure: true,
+      sameSite: "none",
       maxAge: 5 * 60 * 1000, // 5 minutes — short-lived, consumed by frontend on /auth/oauth-token
     });
 
@@ -913,8 +913,8 @@ const getOAuthToken = async (req, res) => {
     // Clear the short-lived cookie
     res.clearCookie("oauthToken", {
       httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
+      secure: true,
+      sameSite: "none",
     });
 
     res.json({ accessToken: oauthToken });
