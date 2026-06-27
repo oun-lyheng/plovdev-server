@@ -26,6 +26,24 @@ const { Op } = require("sequelize");
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
+const getCookieOptions = (maxAge, sameSite = "lax") => {
+  const options = {
+    httpOnly: true,
+    secure: process.env.NODE_ENV === "production" || sameSite === "none",
+    sameSite: sameSite,
+  };
+
+  if (maxAge !== undefined) {
+    options.maxAge = maxAge;
+  }
+
+  if (process.env.NODE_ENV === "production") {
+    options.domain = ".plovdev.site";
+  }
+
+  return options;
+};
+
 /**
  * Hash a refresh token before storing in DB so that even if the
  * database is compromised, raw tokens cannot be replayed.
@@ -213,12 +231,7 @@ const login = async (req, res) => {
 
     const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
-    res.cookie("refreshToken", rawRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: REFRESH_TOKEN_MS,
-    });
+    res.cookie("refreshToken", rawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
     res.json({ message: "Login successful", accessToken });
   } catch (error) {
@@ -266,17 +279,9 @@ const logout = async (req, res) => {
       }
     }
 
-    res.clearCookie("refreshToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-    });
+    res.clearCookie("refreshToken", getCookieOptions());
 
-    res.clearCookie("accessToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-    });
+    res.clearCookie("accessToken", getCookieOptions());
 
     res.json({ message: "Logout successful" });
   } catch (error) {
@@ -425,12 +430,7 @@ const verifyForgotOtp = async (req, res) => {
       { expiresIn: "15m" }
     );
 
-    res.cookie("resetToken", resetToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 15 * 60 * 1000,
-    });
+    res.cookie("resetToken", resetToken, getCookieOptions(15 * 60 * 1000));
 
     res.json({ message: "OTP verified successfully. You can now reset your password." });
   } catch (error) {
@@ -498,18 +498,9 @@ const resetPassword = async (req, res) => {
 
     const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
-    res.cookie("refreshToken", rawRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: REFRESH_TOKEN_MS,
-    });
+    res.cookie("refreshToken", rawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
-    res.clearCookie("resetToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-    });
+    res.clearCookie("resetToken", getCookieOptions());
 
     res.json({ message: "Password reset successfully. Please login again.", accessToken });
   } catch (error) {
@@ -577,12 +568,7 @@ const refreshTokenFunc = async (req, res) => {
 
       // Issue a fresh rotation for the racing request
       const { accessToken: graceAccessToken, rawRefreshToken: graceRawRefresh } = await issueTokenPair(graceUser);
-      res.cookie("refreshToken", graceRawRefresh, {
-        httpOnly: true,
-        secure: process.env.NODE_ENV === "production",
-        sameSite: "lax",
-        maxAge: REFRESH_TOKEN_MS,
-      });
+      res.cookie("refreshToken", graceRawRefresh, getCookieOptions(REFRESH_TOKEN_MS));
       return res.json({ accessToken: graceAccessToken });
     }
 
@@ -607,12 +593,7 @@ const refreshTokenFunc = async (req, res) => {
 
     const { accessToken, rawRefreshToken: newRawRefreshToken } = await issueTokenPair(user);
 
-    res.cookie("refreshToken", newRawRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: REFRESH_TOKEN_MS,
-    });
+    res.cookie("refreshToken", newRawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
     res.json({ accessToken });
 
@@ -842,17 +823,9 @@ const withdraw = async (req, res) => {
       });
     });
 
-    res.clearCookie("refreshToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-    });
+    res.clearCookie("refreshToken", getCookieOptions());
 
-    res.clearCookie("accessToken", {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-    });
+    res.clearCookie("accessToken", getCookieOptions());
 
     res.json({ message: "Your account has been successfully deleted. We are sorry to see you go!" });
   } catch (error) {
@@ -872,20 +845,10 @@ const loginWIthGoogle = async (req, res) => {
     const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
     // Set refresh token as httpOnly cookie
-    res.cookie("refreshToken", rawRefreshToken, {
-      httpOnly: true,
-      secure: process.env.NODE_ENV === "production",
-      sameSite: "lax",
-      maxAge: 7 * 24 * 60 * 60 * 1000,
-    });
+    res.cookie("refreshToken", rawRefreshToken, getCookieOptions(7 * 24 * 60 * 60 * 1000));
 
     // Set access token as httpOnly cookie (avoids exposing it in URL)
-    res.cookie("oauthToken", accessToken, {
-      httpOnly: true,
-      secure: true,
-      sameSite: "none",
-      maxAge: 5 * 60 * 1000, // 5 minutes — short-lived, consumed by frontend on /auth/oauth-token
-    });
+    res.cookie("oauthToken", accessToken, getCookieOptions(5 * 60 * 1000, "none"));
 
     // Redirect without the token in the URL
     res.redirect(`${process.env.FRONTEND_URL}/oauth-callback`);
@@ -911,11 +874,7 @@ const getOAuthToken = async (req, res) => {
     jwt.verify(oauthToken, process.env.JWT_SECRET);
 
     // Clear the short-lived cookie
-    res.clearCookie("oauthToken", {
-      httpOnly: true,
-      secure: true,
-      sameSite: "none",
-    });
+    res.clearCookie("oauthToken", getCookieOptions(undefined, "none"));
 
     res.json({ accessToken: oauthToken });
   } catch {
