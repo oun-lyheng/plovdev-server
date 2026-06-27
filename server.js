@@ -8,12 +8,14 @@ const { sequelize, refreshTokens } = require('./src/models');
 const cron = require('node-cron');
 const cors =  require("cors")
 const cookieParser = require("cookie-parser")
+const compression = require("compression")
 require("./src/config/passport")
 const { startPayoutCron, runPayoutsCalculationJob } = require('./src/utils/payoutCron');
 const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
 const app = express()
+app.use(compression())
 // Note: helmet removed — its X-Frame-Options: SAMEORIGIN breaks ABA PayWay plugin
 
 const server = http.createServer(app);
