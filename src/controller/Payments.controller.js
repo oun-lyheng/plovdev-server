@@ -4,6 +4,28 @@ const AppError = require("../utils/appError");
 const sendEmail = require("../utils/sendEmail");
 const { getStudentPurchaseReceiptEmail } = require("../utils/emailTemplates");
 
+// Helper to parse ABA transaction_date in Cambodia local time (UTC+7)
+const parseAbaDate = (dateStr) => {
+    if (!dateStr) return new Date();
+    
+    // Check if it already has timezone offset indicator (Z, +, or a timezone dash after index 7)
+    const hasTimezone = dateStr.includes("Z") || dateStr.includes("+") || (dateStr.lastIndexOf("-") > 7);
+    if (hasTimezone) {
+        return new Date(dateStr);
+    }
+    
+    try {
+        const formatted = dateStr.replace(" ", "T");
+        const parsed = new Date(formatted + "+07:00");
+        if (!isNaN(parsed.getTime())) {
+            return parsed;
+        }
+    } catch (e) {
+        console.error("Failed to parse ABA transaction_date:", e);
+    }
+    return new Date();
+};
+
 // CREATE PAYMENT
 const createPayment = async (req, res) => {
     try {
@@ -75,7 +97,7 @@ const createPayment = async (req, res) => {
                         await sequelize.transaction(async (transaction) => {
                             await payment.update({
                                 status: "APPROVED",
-                                paid_at: abaData?.data?.transaction_date || new Date()
+                                paid_at: parseAbaDate(abaData?.data?.transaction_date)
                             }, { transaction });
 
                             // Check if enrollment already exists
@@ -587,7 +609,7 @@ const  checkoutTransactions = async (req, res) => {
                 await sequelize.transaction(async (transaction) => {
                     await payment.update({
                         status: "APPROVED",
-                        paid_at: abaData?.data?.transaction_date || new Date()
+                        paid_at: parseAbaDate(abaData?.data?.transaction_date)
                     }, { transaction });
 
                     // Check if enrollment already exists
@@ -775,7 +797,7 @@ const handlePaymentWebhook = async (req, res) => {
                 await sequelize.transaction(async (transaction) => {
                     await payment.update({
                         status: "APPROVED",
-                        paid_at: abaData?.data?.transaction_date || new Date()
+                        paid_at: parseAbaDate(abaData?.data?.transaction_date)
                     }, { transaction });
 
                     let enrollment = await enrollments.findOne({

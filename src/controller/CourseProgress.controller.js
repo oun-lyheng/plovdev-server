@@ -105,30 +105,27 @@ const toggleLessonProgress = async (req, res) => {
 
   let certificate = null;
   if (isCompleted) {
-    const finalQuiz = await Quiz.findOne({
-      where: { courseId, sectionId: null }
+    const courseQuizzes = await Quiz.findAll({
+      where: { courseId }
     });
-    if (finalQuiz) {
-      const passedAttempt = await QuizAttempt.findOne({
-        where: { userId, quizId: finalQuiz.id, passed: true }
-      });
-      if (passedAttempt) {
-        const existingCert = await Certificate.findOne({
-          where: { userId, courseId }
-        });
-        if (!existingCert) {
-          certificate = await Certificate.create({
-            verification_id: uuidv4(),
-            issued_at: new Date(),
-            userId,
-            courseId
-          });
-        } else {
-          certificate = existingCert;
+    
+    let passedAllQuizzes = true;
+    if (courseQuizzes.length > 0) {
+      const quizIds = courseQuizzes.map(q => q.id);
+      const passedAttempts = await QuizAttempt.findAll({
+        where: {
+          userId,
+          quizId: { [Op.in]: quizIds },
+          passed: true
         }
+      });
+      const uniquePassedQuizIds = new Set(passedAttempts.map(a => a.quizId));
+      if (uniquePassedQuizIds.size < courseQuizzes.length) {
+        passedAllQuizzes = false;
       }
-    } else {
-      // Course does not have a final quiz — issue certificate immediately upon course completion
+    }
+
+    if (passedAllQuizzes) {
       const existingCert = await Certificate.findOne({
         where: { userId, courseId }
       });
