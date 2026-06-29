@@ -116,27 +116,48 @@ const attemptQuiz = async (req, res) => {
 
   // Automated Certificate Generation Workflow
   let certificate = null;
-  if (passed && quiz.sectionId === null) {
+  if (passed) {
     const progress = await course_progress.findOne({
       where: { userId, courseId: quiz.courseId },
     });
 
-    // Check if progress parameters reveal full course completion (100%)
-    // NOTE: percentage is stored on a 0–100 scale, so we check >= 100 (NOT >= 1)
+    // Check if progress parameters reveal full course completion (100% lessons completed)
     if (progress && (progress.is_completed || parseFloat(progress.percentage) >= 100)) {
-      const existingCert = await Certificate.findOne({
-        where: { userId, courseId: quiz.courseId },
+      const courseQuizzes = await Quiz.findAll({
+        where: { courseId: quiz.courseId }
       });
-
-      if (!existingCert) {
-        certificate = await Certificate.create({
-          verification_id: uuidv4(),
-          issued_at: new Date(),
-          userId,
-          courseId: quiz.courseId,
+      
+      let passedAllQuizzes = true;
+      if (courseQuizzes.length > 0) {
+        const quizIds = courseQuizzes.map(q => q.id);
+        const passedAttempts = await QuizAttempt.findAll({
+          where: {
+            userId,
+            quizId: { [Op.in]: quizIds },
+            passed: true
+          }
         });
-      } else {
-        certificate = existingCert;
+        const uniquePassedQuizIds = new Set(passedAttempts.map(a => a.quizId));
+        if (uniquePassedQuizIds.size < courseQuizzes.length) {
+          passedAllQuizzes = false;
+        }
+      }
+
+      if (passedAllQuizzes) {
+        const existingCert = await Certificate.findOne({
+          where: { userId, courseId: quiz.courseId },
+        });
+
+        if (!existingCert) {
+          certificate = await Certificate.create({
+            verification_id: uuidv4(),
+            issued_at: new Date(),
+            userId,
+            courseId: quiz.courseId,
+          });
+        } else {
+          certificate = existingCert;
+        }
       }
     }
   }
