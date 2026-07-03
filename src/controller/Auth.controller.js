@@ -27,9 +27,12 @@ const { Op } = require("sequelize");
 // ─── Helpers ──────────────────────────────────────────────────────────────────
 
 const getCookieOptions = (maxAge, sameSite = "lax") => {
+  const isProd = process.env.NODE_ENV === "production" || 
+                 (process.env.FRONTEND_URL && process.env.FRONTEND_URL.includes("plovdev.site"));
+
   const options = {
     httpOnly: true,
-    secure: process.env.NODE_ENV === "production" || sameSite === "none",
+    secure: isProd || sameSite === "none",
     sameSite: sameSite,
   };
 
@@ -37,7 +40,7 @@ const getCookieOptions = (maxAge, sameSite = "lax") => {
     options.maxAge = maxAge;
   }
 
-  if (process.env.NODE_ENV === "production") {
+  if (isProd) {
     options.domain = ".plovdev.site";
   }
 
