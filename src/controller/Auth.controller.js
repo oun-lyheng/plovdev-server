@@ -232,7 +232,14 @@ const login = async (req, res) => {
       },
     });
 
-    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
+    // Clear old host-only cookie (without domain) to prevent duplicate cookie issues
+    const isProd = process.env.NODE_ENV === "production" || 
+                   (process.env.FRONTEND_URL && process.env.FRONTEND_URL.includes("plovdev.site"));
+    res.clearCookie("refreshToken", {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: "lax"
+    });
 
     res.cookie("refreshToken", rawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
@@ -285,6 +292,13 @@ const logout = async (req, res) => {
     res.clearCookie("refreshToken", getCookieOptions());
 
     res.clearCookie("accessToken", getCookieOptions());
+
+    // Explicitly clear old host-only cookies (without domain) to ensure clean migration
+    const isProd = process.env.NODE_ENV === "production" || 
+                   (process.env.FRONTEND_URL && process.env.FRONTEND_URL.includes("plovdev.site"));
+    const hostOnlyOptions = { httpOnly: true, secure: isProd, sameSite: "lax" };
+    res.clearCookie("refreshToken", hostOnlyOptions);
+    res.clearCookie("accessToken", hostOnlyOptions);
 
     res.json({ message: "Logout successful" });
   } catch (error) {
@@ -499,11 +513,24 @@ const resetPassword = async (req, res) => {
     // Destroy all refresh tokens to force re-login
     await refreshTokens.destroy({ where: { userId } });
 
-    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
+    const isProd = process.env.NODE_ENV === "production" || 
+                   (process.env.FRONTEND_URL && process.env.FRONTEND_URL.includes("plovdev.site"));
+    res.clearCookie("refreshToken", {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: "lax"
+    });
 
     res.cookie("refreshToken", rawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
     res.clearCookie("resetToken", getCookieOptions());
+
+    // Explicitly clear old host-only reset token if it exists
+    res.clearCookie("resetToken", {
+      httpOnly: true,
+      secure: isProd,
+      sameSite: "lax"
+    });
 
     res.json({ message: "Password reset successfully. Please login again.", accessToken });
   } catch (error) {
