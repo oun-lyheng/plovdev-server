@@ -241,6 +241,8 @@ const login = async (req, res) => {
       sameSite: "lax"
     });
 
+    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
+
     res.cookie("refreshToken", rawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
     res.json({ message: "Login successful", accessToken });
@@ -520,6 +522,8 @@ const resetPassword = async (req, res) => {
       secure: isProd,
       sameSite: "lax"
     });
+
+    const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
     res.cookie("refreshToken", rawRefreshToken, getCookieOptions(REFRESH_TOKEN_MS));
 
