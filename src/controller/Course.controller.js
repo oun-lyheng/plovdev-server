@@ -550,12 +550,13 @@ const viewCourseById = async (req, res) => {
     const courseJson = course.toJSON();
     courseJson.totalStudents = enrolledStudentsCount;
 
-    // Hide video URLs for non-free-preview lessons if the user is not enrolled
+    // Hide video URLs for non-free-preview lessons if the user is not enrolled or the teacher of the course
+    const isTeacherOfCourse = userId && userId === course.teacherId;
     if (courseJson.sections) {
       courseJson.sections.forEach(sec => {
         if (sec.lessons) {
           sec.lessons.forEach(les => {
-            if (!isUserEnrolled && !les.is_free_preview) {
+            if (!isUserEnrolled && !isTeacherOfCourse && !les.is_free_preview) {
               les.videoUrl = null;
               les.videoPublicId = null;
             }
@@ -1053,6 +1054,27 @@ const createQaPost = async (req, res) => {
       return res.status(400).json({ message: "Question content is required!" });
     }
 
+    const lesson = await lessons.findByPk(lessonId, {
+      include: [{
+        model: sections,
+        as: 'section',
+        include: [{
+          model: courses,
+          as: 'course',
+          attributes: ['id', 'teacherId']
+        }]
+      }]
+    });
+
+    if (!lesson) {
+      return res.status(404).json({ message: "Lesson not found!" });
+    }
+
+    const teacherId = lesson?.section?.course?.teacherId;
+    if (teacherId && String(teacherId) === String(userId)) {
+      return res.status(403).json({ message: "You cannot ask questions on your own course." });
+    }
+
     const post = await QaPost.create({
       body,
       is_answered: false,
@@ -1169,6 +1191,11 @@ const createQaReply = async (req, res) => {
 
     if (!post) {
       return res.status(404).json({ message: "Q&A post not found!" });
+    }
+
+    const teacherId = post?.lesson?.section?.course?.teacherId;
+    if (teacherId && String(teacherId) === String(userId)) {
+      return res.status(403).json({ message: "You cannot participate in Q&A on your own course." });
     }
 
     const reply = await QaReply.create({
