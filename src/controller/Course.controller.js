@@ -36,6 +36,9 @@ const createCourse = async (req, res) => {
     if (parsedPrice < 0 || parsedOriginalPrice < 0) {
       return res.status(400).json({ message: "Price cannot be negative!" });
     }
+    if (parsedOriginalPrice > 100 || parsedPrice > 100) {
+      return res.status(400).json({ message: "Price cannot be more than 100!" });
+    }
     if (parsedPrice > parsedOriginalPrice) {
       return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
     }
@@ -155,6 +158,9 @@ const updateCourse = async (req, res) => {
     // VALIDATE PRICING
     if (parsedPrice < 0 || parsedOriginalPrice < 0) {
       return res.status(400).json({ message: "Price cannot be negative!" });
+    }
+    if (parsedOriginalPrice > 100 || parsedPrice > 100) {
+      return res.status(400).json({ message: "Price cannot be more than 100!" });
     }
     if (parsedPrice > parsedOriginalPrice) {
       return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
@@ -1442,6 +1448,9 @@ const createCourseAsync = async (req, res) => {
     // VALIDATE PRICING
     if (parsedPrice < 0 || parsedOriginalPrice < 0) {
       return res.status(400).json({ message: "Price cannot be negative!" });
+    }
+    if (parsedOriginalPrice > 100 || parsedPrice > 100) {
+      return res.status(400).json({ message: "Price cannot be more than 100!" });
     }
     if (parsedPrice > parsedOriginalPrice) {
       return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
