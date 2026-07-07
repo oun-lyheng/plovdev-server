@@ -1,5 +1,5 @@
 const { Op } = require('sequelize');
-const { LessonProgress, course_progress, lessons, sections, enrollments, Quiz, QuizAttempt, Certificate } = require('../models');
+const { LessonProgress, course_progress, lessons, sections, enrollments, Quiz, QuizAttempt, Certificate, quiz_completion } = require('../models');
 const AppError = require('../utils/appError');
 const { v4: uuidv4 } = require('uuid');
 
@@ -218,8 +218,81 @@ const getCompletedLessons = async (req, res) => {
   });
 };
 
+// ─── Toggle Quiz Section Completion ─────────────────────────────────────────
+// PATCH /courses/:courseId/sections/:sectionId/quiz/complete
+const toggleQuizCompletion = async (req, res) => {
+  const { courseId, sectionId } = req.params;
+  const userId = req.user.id;
+
+  // Guard: user must be enrolled OR be the teacher or admin
+  const enrollment = await enrollments.findOne({ where: { userId, courseId } });
+  const isAdmin = req.user.role === 'admin';
+
+  // Also allow the course teacher
+  const { courses } = require('../models');
+  const course = await courses.findByPk(courseId, { attributes: ['teacherId'] });
+  const isTeacher = course && String(course.teacherId) === String(userId);
+
+  if (!enrollment && !isAdmin && !isTeacher) {
+    throw new AppError('You are not enrolled in this course.', 403);
+  }
+
+  // Check if section belongs to course
+  const section = await sections.findOne({ where: { id: sectionId, courseId } });
+  if (!section) {
+    throw new AppError('Section not found in this course.', 404);
+  }
+
+  // Toggle: if exists delete it (uncomplete), if not exists create it (complete)
+  const existing = await quiz_completion.findOne({ where: { userId, sectionId, courseId } });
+
+  if (existing) {
+    await existing.destroy();
+    return res.status(200).json({
+      status: 'success',
+      message: 'Quiz marked as incomplete.',
+      completed: false,
+      sectionId: Number(sectionId)
+    });
+  }
+
+  await quiz_completion.create({
+    userId,
+    sectionId,
+    courseId,
+    completedAt: new Date()
+  });
+
+  res.status(200).json({
+    status: 'success',
+    message: 'Quiz marked as complete.',
+    completed: true,
+    sectionId: Number(sectionId)
+  });
+};
+
+// ─── Get Completed Quiz Sections ─────────────────────────────────────────────
+// GET /courses/:courseId/progress/quizzes
+const getCompletedQuizzes = async (req, res) => {
+  const { courseId } = req.params;
+  const userId = req.user.id;
+
+  const completions = await quiz_completion.findAll({
+    where: { userId, courseId },
+    attributes: ['sectionId', 'completedAt']
+  });
+
+  res.status(200).json({
+    status: 'success',
+    message: 'Completed quizzes retrieved successfully.',
+    data: completions
+  });
+};
+
 module.exports = {
   toggleLessonProgress,
   getMyCourseProgress,
   getCompletedLessons,
+  toggleQuizCompletion,
+  getCompletedQuizzes,
 };
