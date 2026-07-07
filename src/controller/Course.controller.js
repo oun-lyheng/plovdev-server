@@ -47,6 +47,15 @@ const createCourse = async (req, res) => {
     if (!title_en) {
       return res.status(400).json({ message: "Course title is required!" });
     }
+    if (title_en.length > 80) {
+      return res.status(400).json({ message: "Course title cannot exceed 80 characters!" });
+    }
+    if (description && description.length > 1500) {
+      return res.status(400).json({ message: "Course description cannot exceed 1500 characters!" });
+    }
+    if (what_you_learn && what_you_learn.length > 600) {
+      return res.status(400).json({ message: "What You Will Learn outcomes cannot exceed 600 characters!" });
+    }
 
     // UPLOAD THUMBNAIL TO CLOUDINARY
     let thumbnailUrl = null;
@@ -164,6 +173,16 @@ const updateCourse = async (req, res) => {
     }
     if (parsedPrice > parsedOriginalPrice) {
       return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
+    }
+
+    if (title_en && title_en.length > 80) {
+      return res.status(400).json({ message: "Course title cannot exceed 80 characters!" });
+    }
+    if (description && description.length > 1500) {
+      return res.status(400).json({ message: "Course description cannot exceed 1500 characters!" });
+    }
+    if (what_you_learn && what_you_learn.length > 600) {
+      return res.status(400).json({ message: "What You Will Learn outcomes cannot exceed 600 characters!" });
     }
 
     // HANDLE THUMBNAIL UPDATE
@@ -1451,6 +1470,16 @@ const createCourseAsync = async (req, res) => {
 
     if (!courseMeta.title_en || !courseMeta.title_en.trim()) {
       return res.status(400).json({ message: "Course title is required!" });
+    }
+
+    if (courseMeta.title_en.length > 80) {
+      return res.status(400).json({ message: "Course title cannot exceed 80 characters!" });
+    }
+    if (courseMeta.description && courseMeta.description.length > 1500) {
+      return res.status(400).json({ message: "Course description cannot exceed 1500 characters!" });
+    }
+    if (courseMeta.what_you_learn && courseMeta.what_you_learn.length > 600) {
+      return res.status(400).json({ message: "What You Will Learn outcomes cannot exceed 600 characters!" });
     }
 
     const parsedPrice = courseMeta.price ? parseFloat(courseMeta.price) : 0;
