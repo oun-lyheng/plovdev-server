@@ -646,6 +646,17 @@ const submitCourse = async (req, res) => {
       return res.status(404).json({ message: 'Course not found!' })
     }
 
+    // VALIDATE REQUIRED FIELDS FOR SUBMISSION
+    if (!course.title_en || !course.title_en.trim()) {
+      return res.status(400).json({ message: "Course Title is required!" });
+    }
+    if (!course.description || !course.description.trim()) {
+      return res.status(400).json({ message: "Course Description is required!" });
+    }
+    if (!course.what_you_learn || !course.what_you_learn.trim()) {
+      return res.status(400).json({ message: "What You Will Learn is required!" });
+    }
+
     // VALIDATE THE SECTIONS
     const sectionCount = await sections.count({where : {courseId}})
     if (sectionCount === 0) {
