@@ -1,7 +1,7 @@
 const fs = require('fs');
 const path = require('path');
 const { Op } = require('sequelize');
-const { sequelize, JobListing, courses, Users, TeacherPayout, sections, lessons, categories, enrollments, payments, Certificate, user_profiles } = require('../models');
+const { sequelize, JobListing, courses, Users, TeacherPayout, sections, lessons, categories, enrollments, payments, Certificate, user_profiles, Quiz, QuizQuestion } = require('../models');
 const AppError = require('../utils/appError');
 const sendEmail = require('../utils/sendEmail');
 const { getPayoutReceiptEmail } = require('../utils/emailTemplates');
@@ -854,6 +854,20 @@ const getAdminCourseById = async (req, res) => {
                         separate: true,
                         order: [['position', 'ASC']],
                         attributes: ['id', 'title', 'videoUrl', 'videoPublicId', 'duration_secs', 'is_free_preview', 'position']
+                    },
+                    {
+                        model: Quiz,
+                        as: 'quiz',
+                        required: false,
+                        attributes: ['id', 'title'],
+                        include: [
+                            {
+                                model: QuizQuestion,
+                                as: 'questions',
+                                attributes: ['id', 'question', 'options', 'correct_answer', 'explanation', 'position'],
+                                order: [['position', 'ASC']]
+                            }
+                        ]
                     }
                 ]
             }
