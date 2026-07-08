@@ -223,6 +223,19 @@ const createJobListing = async (req, res) => {
     try {
         const userId = req.user?.id;
 
+        // Check for draft job limit
+        if (req.body.status === 'draft') {
+            const maxDraftJobs = isNaN(parseInt(process.env.MAX_DRAFT_JOBS)) ? 20 : parseInt(process.env.MAX_DRAFT_JOBS);
+            const draftJobsCount = await JobListing.count({
+                where: { userId, status: 'draft' }
+            });
+            if (draftJobsCount >= maxDraftJobs) {
+                return res.status(400).json({
+                    message: `You have reached the maximum limit of ${maxDraftJobs} job drafts. Please delete or publish existing drafts before saving a new one.`
+                });
+            }
+        }
+
         // Check for pending job limit (admins bypass this check, and drafts bypass this check)
         if (req.user?.role !== 'admin' && req.body.status !== 'draft') {
             const maxPendingJobs = isNaN(parseInt(process.env.MAX_PENDING_JOBS)) ? 10 : parseInt(process.env.MAX_PENDING_JOBS);
@@ -434,6 +447,19 @@ const updateRecruiterJob = async (req, res) => {
             if (pendingJobsCount >= maxPendingJobs) {
                 return res.status(400).json({
                     message: "You have reached the maximum limit of job listings pending review. Please wait for the administrator to review your existing submissions before submitting this job."
+                });
+            }
+        }
+
+        // If transitioning from non-draft status to draft status, check the draft quota limit
+        if (targetStatus === 'draft' && job.status !== 'draft') {
+            const maxDraftJobs = isNaN(parseInt(process.env.MAX_DRAFT_JOBS)) ? 20 : parseInt(process.env.MAX_DRAFT_JOBS);
+            const draftJobsCount = await JobListing.count({
+                where: { userId: req.user.id, status: 'draft' }
+            });
+            if (draftJobsCount >= maxDraftJobs) {
+                return res.status(400).json({
+                    message: `You have reached the maximum limit of ${maxDraftJobs} job drafts. Please delete or publish existing drafts before saving this job as a draft.`
                 });
             }
         }
