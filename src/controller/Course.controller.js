@@ -1193,11 +1193,6 @@ const createQaReply = async (req, res) => {
       return res.status(404).json({ message: "Q&A post not found!" });
     }
 
-    const teacherId = post?.lesson?.section?.course?.teacherId;
-    if (teacherId && String(teacherId) === String(userId)) {
-      return res.status(403).json({ message: "You cannot participate in Q&A on your own course." });
-    }
-
     const reply = await QaReply.create({
       body,
       postId,
