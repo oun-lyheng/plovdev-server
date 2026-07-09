@@ -218,7 +218,6 @@ const getCompletedLessons = async (req, res) => {
   });
 };
 
-<<<<<<< HEAD
 // ─── Toggle Quiz Section Completion ─────────────────────────────────────────
 // PATCH /courses/:courseId/sections/:sectionId/quiz/complete
 const toggleQuizCompletion = async (req, res) => {
@@ -273,25 +272,12 @@ const toggleQuizCompletion = async (req, res) => {
 };
 
 // ─── Get Completed Quiz Sections ─────────────────────────────────────────────
-=======
 // ─── Get All Completed Quizzes In Course ────────────────────────────────────
->>>>>>> 41a82bc (fiz quiz)
 // GET /courses/:courseId/progress/quizzes
 const getCompletedQuizzes = async (req, res) => {
   const { courseId } = req.params;
   const userId = req.user.id;
 
-<<<<<<< HEAD
-  const completions = await quiz_completion.findAll({
-    where: { userId, courseId },
-    attributes: ['sectionId', 'completedAt']
-  });
-
-  res.status(200).json({
-    status: 'success',
-    message: 'Completed quizzes retrieved successfully.',
-    data: completions
-=======
   const courseQuizzes = await Quiz.findAll({
     where: { courseId },
     attributes: ['id', 'sectionId']
@@ -323,7 +309,6 @@ const getCompletedQuizzes = async (req, res) => {
     status: 'success',
     message: 'Completed quizzes retrieved successfully.',
     data: completedQuizzes
->>>>>>> 41a82bc (fiz quiz)
   });
 };
 
@@ -331,9 +316,6 @@ module.exports = {
   toggleLessonProgress,
   getMyCourseProgress,
   getCompletedLessons,
-<<<<<<< HEAD
   toggleQuizCompletion,
-=======
->>>>>>> 41a82bc (fiz quiz)
   getCompletedQuizzes,
 };
