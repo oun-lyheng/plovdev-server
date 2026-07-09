@@ -54,8 +54,10 @@ const validateJobData = (data) => {
         errors.salary_min = 'Minimum salary is required';
     } else {
         const minVal = parseFloat(salary_min);
-        if (isNaN(minVal) || minVal < 0) {
+        if (isNaN(minVal) || minVal < 0 || salary_min.toString().includes('-')) {
             errors.salary_min = 'Minimum salary must be a positive number';
+        } else if (minVal > 100000) {
+            errors.salary_min = 'Minimum salary cannot exceed $100,000';
         }
     }
 
@@ -63,12 +65,15 @@ const validateJobData = (data) => {
         errors.salary_max = 'Maximum salary is required';
     } else {
         const maxVal = parseFloat(salary_max);
-        if (isNaN(maxVal) || maxVal < 0) {
+        if (isNaN(maxVal) || maxVal < 0 || salary_max.toString().includes('-')) {
             errors.salary_max = 'Maximum salary must be a positive number';
+        } else if (maxVal > 100000) {
+            errors.salary_max = 'Maximum salary cannot exceed $100,000';
         }
     }
 
-    if (salary_min !== undefined && salary_min !== null && salary_min !== '' &&
+    if (!errors.salary_min && !errors.salary_max &&
+        salary_min !== undefined && salary_min !== null && salary_min !== '' &&
         salary_max !== undefined && salary_max !== null && salary_max !== '') {
         const minVal = parseFloat(salary_min);
         const maxVal = parseFloat(salary_max);
@@ -81,8 +86,8 @@ const validateJobData = (data) => {
         errors.open_positions = 'Open positions is required';
     } else {
         const positions = parseInt(open_positions);
-        if (isNaN(positions) || positions < 1 || positions > 999) {
-            errors.open_positions = 'Open positions must be between 1 and 999';
+        if (isNaN(positions) || positions < 1 || positions > 1000) {
+            errors.open_positions = 'Open positions must be between 1 and 1000';
         }
     }
 
@@ -768,5 +773,6 @@ module.exports = {
     getRecruiterJobApplications,
     updateApplicationStatus,
     getAppliedJobIds,
-    createJobCloseFeedback
+    createJobCloseFeedback,
+    validateJobData
 };
