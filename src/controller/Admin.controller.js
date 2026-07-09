@@ -80,6 +80,10 @@ const getDashboardStats = async (req, res) => {
     
     const revenueSum = await payments.sum('amount', { where: { status: 'APPROVED' } });
     const totalRevenue = revenueSum ? parseFloat(revenueSum) : 0.00;
+
+    const totalPaidOutSum = await TeacherPayout.sum('netPayout', { where: { status: 'APPROVED' } });
+    const totalPaidOut = totalPaidOutSum ? parseFloat(totalPaidOutSum) : 0.00;
+    const profit = parseFloat((totalRevenue - totalPaidOut).toFixed(2));
     
     const openJobs = await JobListing.count({ where: { status: 'published' } });
     const retiredCourses = await courses.count({ where: { status: 'retired' } });
@@ -281,6 +285,7 @@ const getDashboardStats = async (req, res) => {
                 totalStudents,
                 totalInstructors,
                 totalRevenue,
+                profit,
                 openJobs,
                 revenueTrend,
                 retiredCourses
@@ -493,13 +498,154 @@ const toggleBlockUser = async (req, res) => {
 // Delete User
 const deleteUser = async (req, res) => {
     const { id } = req.params;
-    const user = await Users.findByPk(id);
+    const userId = id;
+    const db = require('../models');
+
+    const user = await db.Users.findByPk(userId);
 
     if (!user) {
         throw new AppError('User not found', 404);
     }
 
-    await user.destroy();
+    const deletionTasks = [];
+
+    // Process Courses & Deletion within Transaction
+    await db.sequelize.transaction(async (t) => {
+      const courses = await db.courses.findAll({ where: { teacherId: userId }, transaction: t });
+
+      for (const course of courses) {
+        const enrollmentsCount = await db.enrollments.count({ where: { courseId: course.id }, transaction: t });
+
+        if (enrollmentsCount > 0) {
+          // Retire course: clear teacherId so database doesn't cascade delete it, update status
+          await course.update({
+            teacherId: null,
+            status: "retired"
+          }, { transaction: t });
+        } else {
+          // Hard delete zero-enrollment courses and clean up files
+          const sections = await db.sections.findAll({ where: { courseId: course.id }, transaction: t });
+          const sectionIds = sections.map((s) => s.id);
+
+          if (sectionIds.length > 0) {
+            const lessons = await db.lessons.findAll({ where: { sectionId: { [Op.in]: sectionIds } }, transaction: t });
+            const lessonIds = lessons.map((l) => l.id);
+
+            if (lessonIds.length > 0) {
+              await db.LessonProgress.destroy({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+
+              const qaposts = await db.QaPost.findAll({ where: { lessonId: { [Op.in]: lessonIds } }, transaction: t });
+              const qapostIds = qaposts.map((q) => q.id);
+              if (qapostIds.length > 0) {
+                await db.QaReply.destroy({ where: { postId: { [Op.in]: qapostIds } }, transaction: t });
+                await db.QaPost.destroy({ where: { id: { [Op.in]: qapostIds } }, transaction: t });
+              }
+
+              // Collect B2/Cloudinary video files for cleanup after commit
+              for (const lesson of lessons) {
+                if (lesson.videoPublicId) {
+                  deletionTasks.push({
+                    type: 'video',
+                    url: lesson.videoUrl,
+                    publicId: lesson.videoPublicId,
+                    lessonId: lesson.id
+                  });
+                }
+              }
+
+              await db.lessons.destroy({ where: { id: { [Op.in]: lessonIds } }, transaction: t });
+            }
+
+            await db.sections.destroy({ where: { id: { [Op.in]: sectionIds } }, transaction: t });
+          }
+
+          const quizzes = await db.Quiz.findAll({ where: { courseId: course.id }, transaction: t });
+          const quizIds = quizzes.map((q) => q.id);
+          if (quizIds.length > 0) {
+            await db.QuizQuestion.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.QuizAttempt.destroy({ where: { quizId: { [Op.in]: quizIds } }, transaction: t });
+            await db.Quiz.destroy({ where: { id: { [Op.in]: quizIds } }, transaction: t });
+          }
+
+          await db.course_categories.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.enrollments.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.course_progress.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.payments.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.Review.destroy({ where: { courseId: course.id }, transaction: t });
+          await db.Wishlist.destroy({ where: { courseId: course.id }, transaction: t });
+          if (db.Certificate) await db.Certificate.destroy({ where: { courseId: course.id }, transaction: t });
+          if (db.admin_notifications) await db.admin_notifications.destroy({ where: { courseId: course.id }, transaction: t });
+
+          // Collect thumbnail for cleanup after commit
+          if (course.thumbnailPublicId) {
+            deletionTasks.push({
+              type: 'thumbnail',
+              publicId: course.thumbnailPublicId
+            });
+          }
+
+          await course.destroy({ transaction: t });
+        }
+      }
+
+      // Recruiter: handle job listings
+      if (db.JobListing) {
+        const jobListings = await db.JobListing.findAll({ where: { userId }, transaction: t });
+        for (const job of jobListings) {
+          const hasApplications = db.JobApplication
+            ? await db.JobApplication.count({ where: { jobId: job.id }, transaction: t })
+            : 0;
+
+          if (hasApplications > 0) {
+            await job.update({ userId: null, status: 'rejected' }, { transaction: t });
+          } else {
+            await db.FavoriteJob.destroy({ where: { jobId: job.id }, transaction: t });
+            if (db.JobCloseFeedback) await db.JobCloseFeedback.destroy({ where: { jobId: job.id }, transaction: t });
+            await job.destroy({ transaction: t });
+          }
+        }
+      }
+
+      if (db.JobApplication) await db.JobApplication.destroy({ where: { userId }, transaction: t });
+
+      await db.user_profiles.destroy({ where: { userId }, transaction: t });
+      await db.OtpCode.destroy({ where: { userId }, transaction: t });
+      await db.refreshTokens.destroy({ where: { userId }, transaction: t });
+      await db.enrollments.update({ userId: null }, { where: { userId }, transaction: t });
+      await db.course_progress.destroy({ where: { userId }, transaction: t });
+      await db.payments.update({ userId: null }, { where: { userId }, transaction: t });
+      await db.Review.destroy({ where: { userId }, transaction: t });
+      await db.FavoriteJob.destroy({ where: { userId }, transaction: t });
+      await db.Wishlist.destroy({ where: { userId }, transaction: t });
+      await db.QaReply.destroy({ where: { userId }, transaction: t });
+      await db.QaPost.destroy({ where: { userId }, transaction: t });
+      await db.QuizAttempt.destroy({ where: { userId }, transaction: t });
+      if (db.Certificate) await db.Certificate.destroy({ where: { userId }, transaction: t });
+      if (db.admin_notifications) await db.admin_notifications.destroy({ where: { userId }, transaction: t });
+      if (db.TeacherPayout) await db.TeacherPayout.destroy({ where: { teacherId: userId }, transaction: t });
+
+      await db.Users.destroy({ where: { id: userId }, transaction: t });
+
+      if (deletionTasks.length > 0) {
+        const { deleteVideoAsset } = require("../utils/uploadToCloudinary");
+        const cloudinary = require("../config/cloudinary");
+        t.afterCommit(() => {
+          deletionTasks.forEach(task => {
+            setImmediate(async () => {
+              try {
+                if (task.type === 'video') {
+                  await deleteVideoAsset(task.url, task.publicId);
+                } else if (task.type === 'thumbnail') {
+                  await cloudinary.uploader.destroy(task.publicId);
+                }
+              } catch (err) {
+                console.error(`[Cleanup] DeleteUser: Failed to delete asset:`, err.message);
+              }
+            });
+          });
+        });
+      }
+    });
 
     res.status(200).json({
         status: 'success',
@@ -883,15 +1029,28 @@ const approvePayout = async (req, res) => {
     
     if (remainingBalance > 0.01) {
         const profile = await user_profiles.findOne({ where: { userId: teacherId } });
-        await TeacherPayout.create({
-            periodMonth: new Date(),
-            totalEarned: remainingBalance,
-            commissionDeducted: 0.00,
-            netPayout: remainingBalance,
-            status: 'PENDING',
-            payment_method: profile?.payoutAccount || 'ABA',
-            teacherId
+        const existingPending = await TeacherPayout.findOne({
+            where: {
+                teacherId,
+                status: { [Op.in]: ['PENDING', 'Processing'] }
+            }
         });
+        if (existingPending) {
+            await existingPending.update({
+                netPayout: remainingBalance,
+                totalEarned: remainingBalance
+            });
+        } else {
+            await TeacherPayout.create({
+                periodMonth: new Date(),
+                totalEarned: remainingBalance,
+                commissionDeducted: 0.00,
+                netPayout: remainingBalance,
+                status: 'PENDING',
+                payment_method: profile?.payoutAccount || 'ABA',
+                teacherId
+            });
+        }
     }
 
     // Create Then Fetch Pattern
@@ -1123,6 +1282,11 @@ const getAdminPayouts = async (req, res) => {
     const totalPaidOutSum = await TeacherPayout.sum('netPayout', { where: { status: 'APPROVED' } });
     const totalPaidOut = totalPaidOutSum ? parseFloat(totalPaidOutSum) : 0.00;
 
+    const totalRevenueSum = await payments.sum('amount', { where: { status: 'APPROVED' } });
+    const totalRevenue = totalRevenueSum ? parseFloat(totalRevenueSum) : 0.00;
+
+    const profit = parseFloat((totalRevenue - totalPaidOut).toFixed(2));
+
     const whereClause = status ? { status } : {};
 
     if (search) {
@@ -1195,9 +1359,14 @@ const getAdminPayouts = async (req, res) => {
             payoutJson.teacher.lifetimeEarnings = totalEarned;
 
             // Sync the pending request netPayout in real-time if it differs from the live balance
-            if (payoutJson.status === 'PENDING' && parseFloat(payoutJson.netPayout) !== liveBalance) {
-                await payout.update({ netPayout: liveBalance });
-                payoutJson.netPayout = liveBalance;
+            if (payoutJson.status === 'PENDING') {
+                if (liveBalance <= 0.01) {
+                    await payout.destroy();
+                    continue;
+                } else if (parseFloat(payoutJson.netPayout) !== liveBalance) {
+                    await payout.update({ netPayout: liveBalance });
+                    payoutJson.netPayout = liveBalance;
+                }
             }
         } else {
             payoutJson.teacher = { balance: 0.00 };
@@ -1212,7 +1381,9 @@ const getAdminPayouts = async (req, res) => {
             stats: {
                 pendingRequests: pendingRequestsCount || 0,
                 amountToPay,
-                totalPaidOut
+                totalPaidOut,
+                totalRevenue,
+                profit
             },
             pagination: {
                 total: count,
