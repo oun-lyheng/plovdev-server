@@ -1,5 +1,5 @@
 const jwt = require("jsonwebtoken");
-const { Users, enrollments } = require("../models"); // top-level import (not per-request)
+const { Users, enrollments, courses } = require("../models"); // top-level import (not per-request)
 const Redis = require("ioredis");
 
 let redisClient = null;
@@ -104,6 +104,19 @@ const isEnrolled = async (req, res, next) => {
   try {
     const userId = req.user.id;
     const { courseId } = req.params;
+
+    const course = await courses.findByPk(courseId);
+    if (course && course.teacherId && String(course.teacherId) === String(userId)) {
+      const isReviewRoute = (req.method === 'POST' && (
+        req.baseUrl.includes('/reviews') || 
+        req.originalUrl.includes('/reviews') || 
+        req.path.includes('/reviews')
+      ));
+      if (isReviewRoute) {
+        return res.status(403).json({ message: "You cannot review your own course." });
+      }
+      return next();
+    }
 
     const enrollment = await enrollments.findOne({ where: { userId, courseId } });
 
