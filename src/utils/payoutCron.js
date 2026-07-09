@@ -62,11 +62,11 @@ const calculatePayoutForPeriod = async (startDate, endDate) => {
         const netPayout = totalPayout ? parseFloat(totalPayout) : 0.00;
 
         if (netPayout > 0) {
-            // Check if payout request already exists for this period
+            // Check if any active PENDING or Processing payout request already exists for this teacher
             const existingPayout = await TeacherPayout.findOne({
                 where: {
                     teacherId: teacher.id,
-                    periodMonth: startDate
+                    status: { [Op.in]: ['PENDING', 'Processing'] }
                 }
             });
 

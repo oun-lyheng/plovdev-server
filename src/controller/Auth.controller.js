@@ -876,6 +876,12 @@ const loginWIthGoogle = async (req, res) => {
       return res.redirect(`${process.env.FRONTEND_URL}/login?error=user_not_found`);
     }
 
+    const { Users } = require("../models");
+    const dbUser = await Users.findByPk(user.id);
+    if (!dbUser || !dbUser.is_active || dbUser.is_blocked) {
+      return res.redirect(`${process.env.FRONTEND_URL}/login?error=suspended`);
+    }
+
     const { accessToken, rawRefreshToken } = await issueTokenPair(user);
 
     // Set refresh token as httpOnly cookie

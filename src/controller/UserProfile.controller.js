@@ -74,11 +74,53 @@ const createUserProfile = async (req, res) => {
   }
 };
 
+const getProfileWithStats = async (userId) => {
+  const userProfile = await user_profiles.findOne({
+    where: { userId },
+    include: [
+      {
+        model: Users,
+        as: "user",
+        attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified", "createdAt"],
+      },
+    ],
+  });
+
+  if (!userProfile) return null;
+
+  const teacherCourses = await courses.findAll({ where: { teacherId: userId } });
+  const courseIds = teacherCourses.map(c => c.id);
+  let totalStudents = 0;
+  let avgRating = 0.00;
+  if (courseIds.length > 0) {
+    totalStudents = await enrollments.count({
+      where: { courseId: { [Op.in]: courseIds } },
+      distinct: true,
+      col: 'userId'
+    });
+    const ratingSum = teacherCourses.reduce((acc, c) => acc + parseFloat(c.avgRating || 0), 0);
+    const ratedCoursesCount = teacherCourses.filter(c => parseFloat(c.avgRating || 0) > 0).length;
+    avgRating = ratedCoursesCount > 0 ? parseFloat((ratingSum / ratedCoursesCount).toFixed(1)) : 0.00;
+  }
+  const totalCourses = teacherCourses.filter(c => (c.status || "").toLowerCase() !== 'draft').length;
+  const totalCertificates = await Certificate.count({ where: { userId } });
+
+  const result = userProfile.toJSON();
+  result.stats = {
+    totalStudents,
+    totalCourses,
+    totalCertificates,
+    avgRating
+  };
+
+  return result;
+};
+
 // UPDATE User PROFILE
 const updateUserProfile = async (req, res) => {
   try {
     const userId = req.user.id;
-    const { fullName, userName, gender, phoneNumber, bio, yearsExp, payoutAccount, github_url, recruiter_setup_completed } = req.body;
+    const { fullName, userName, gender, phoneNumber, bio, yearsExp, payoutAccount, github_url, recruiter_setup_completed, removeProfileImage } = req.body;
 
     // 1. Fetch and update the user's name if provided
     const user = await Users.findByPk(userId);
@@ -86,19 +128,38 @@ const updateUserProfile = async (req, res) => {
       return res.status(404).json({ message: "User not found!" });
     }
 
-    if (userName !== undefined && userName !== user.userName) {
-      // Check if username is already taken by another user
-      const existingUser = await Users.findOne({
-        where: { userName, id: { [Op.ne]: userId } }
-      });
-      if (existingUser) {
-        return res.status(400).json({ message: "Username is already taken!" });
+    if (userName !== undefined) {
+      const trimmedUsername = userName.trim();
+      if (!trimmedUsername) {
+        return res.status(400).json({ message: "Username is required." });
       }
-      await user.update({ userName });
+      if (trimmedUsername.length > 50) {
+        return res.status(400).json({ message: "Username cannot exceed 50 characters." });
+      }
+      if (!/^[a-zA-Z0-9_-]+$/.test(trimmedUsername)) {
+        return res.status(400).json({ message: "Username can only contain letters, numbers, underscores, and hyphens." });
+      }
+      if (trimmedUsername !== user.userName) {
+        // Check if username is already taken by another user
+        const existingUser = await Users.findOne({
+          where: { userName: trimmedUsername, id: { [Op.ne]: userId } }
+        });
+        if (existingUser) {
+          return res.status(400).json({ message: "This username is already taken. Please try another one." });
+        }
+        await user.update({ userName: trimmedUsername });
+      }
     }
 
     if (fullName !== undefined) {
-      await user.update({ fullName });
+      const trimmedName = fullName.trim();
+      if (!trimmedName) {
+        return res.status(400).json({ message: "Full Name is required." });
+      }
+      if (!/^[a-zA-Z\s]+$/.test(trimmedName)) {
+        return res.status(400).json({ message: "Full Name can only contain letters and spaces." });
+      }
+      await user.update({ fullName: trimmedName });
     }
 
     if (gender !== undefined) {
@@ -106,7 +167,19 @@ const updateUserProfile = async (req, res) => {
     }
 
     if (phoneNumber !== undefined) {
-      await user.update({ phoneNumber });
+      const trimmedPhone = phoneNumber.trim();
+      if (trimmedPhone !== "") {
+        if (!/^\+?[0-9\s\-()]+$/.test(trimmedPhone)) {
+          return res.status(400).json({ message: "Phone number can only contain numbers, spaces, dashes, parentheses, and +." });
+        }
+        const digitCount = trimmedPhone.replace(/\D/g, "").length;
+        if (digitCount < 9 || digitCount > 15) {
+          return res.status(400).json({ message: "Phone number must contain between 9 and 15 digits." });
+        }
+        await user.update({ phoneNumber: trimmedPhone });
+      } else {
+        await user.update({ phoneNumber: null });
+      }
     }
 
     // 2. Fetch or create user profile
@@ -137,12 +210,18 @@ const updateUserProfile = async (req, res) => {
         resource_type: "image",
         format: "webp",
         transformation: [
-          { width: 150, height: 150, crop: "fill", gravity: "face" },
+          { width: 500, height: 500, crop: "fill", gravity: "face" },
           { quality: "auto" }
         ]
       });
       profileUrl = result.secure_url;
       profilePublicId = result.public_id;
+    } else if (removeProfileImage === 'true' || removeProfileImage === true) {
+      if (userProfile.profilePublicId) {
+        await cloudinary.uploader.destroy(userProfile.profilePublicId);
+      }
+      profileUrl = null;
+      profilePublicId = null;
     }
 
     // Parse boolean value for recruiter_setup_completed (handles string 'true' / 'false' from multipart/form-data FormData)
@@ -152,6 +231,12 @@ const updateUserProfile = async (req, res) => {
         setupCompleted = true;
       } else if (recruiter_setup_completed === 'false' || recruiter_setup_completed === false) {
         setupCompleted = false;
+      }
+    }
+
+    if (bio !== undefined) {
+      if (bio.length > 300) {
+        return res.status(400).json({ message: "Bio cannot exceed 300 characters." });
       }
     }
 
@@ -166,17 +251,8 @@ const updateUserProfile = async (req, res) => {
       recruiter_setup_completed: setupCompleted
     });
 
-    // 5. Fetch updated profile with populated user details
-    const updatedProfile = await user_profiles.findOne({
-      where: { userId },
-      include: [
-        {
-          model: Users,
-          as: "user",
-          attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified"],
-        },
-      ],
-    });
+    // 5. Fetch updated profile with populated user details and stats
+    const updatedProfile = await getProfileWithStats(userId);
 
     res.json({
       message: "User profile updated successfully!",
@@ -192,16 +268,7 @@ const getUserProfile = async (req, res) => {
   try {
     const userId = req.user.id;
 
-    let userProfile = await user_profiles.findOne({
-      where: { userId },
-      include: [
-        {
-          model: Users,
-          as: "user",
-          attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified"],
-        },
-      ],
-    });
+    let userProfile = await getProfileWithStats(userId);
 
     if (!userProfile) {
       // Create a default profile on-the-fly to prevent frontend 404 blank setting pages
@@ -210,16 +277,7 @@ const getUserProfile = async (req, res) => {
         commissionRate: 0.40
       });
 
-      userProfile = await user_profiles.findOne({
-        where: { userId },
-        include: [
-          {
-            model: Users,
-            as: "user",
-            attributes: ["id", "fullName", "userName", "email", "gender", "phoneNumber", "is_verified"],
-          },
-        ],
-      });
+      userProfile = await getProfileWithStats(userId);
     }
 
     res.json({

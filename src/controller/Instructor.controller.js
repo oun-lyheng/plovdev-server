@@ -916,6 +916,14 @@ const getTeacherPayouts = async (req, res) => {
         teacherId
       });
     }
+  } else {
+    // Self-healing: if unpaid balance is zero, destroy any remaining pending or processing payouts
+    await TeacherPayout.destroy({
+      where: {
+        teacherId,
+        status: { [Op.in]: ['PENDING', 'Processing'] }
+      }
+    });
   }
 
   // Helper utility to format single date
@@ -1133,13 +1141,14 @@ const updatePayoutDetails = async (req, res) => {
     khqrPublicId = result.public_id;
   }
 
-  // Update profile record with bank name, account details, and KHQR URL
+  // Update profile record with bank name, account details, KHQR URL, and auto-verify instructor role
   await profile.update({
     payoutAccount: bankName,
     accountName,
     accountNumber,
     khqr_url: khqrUrl,
-    khqr_publicId: khqrPublicId
+    khqr_publicId: khqrPublicId,
+    is_verified: true
   });
 
   // Create Admin Notification
