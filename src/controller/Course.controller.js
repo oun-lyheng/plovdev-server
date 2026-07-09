@@ -29,13 +29,32 @@ const createCourse = async (req, res) => {
       req.body;
 
 
-      // parse to float
     const parsedPrice = price ? parseFloat(price) : 0
     const parsedOriginalPrice = original_price ? parseFloat(original_price) : 0
+
+    // VALIDATE PRICING
+    if (parsedPrice < 0 || parsedOriginalPrice < 0) {
+      return res.status(400).json({ message: "Price cannot be negative!" });
+    }
+    if (parsedOriginalPrice > 100 || parsedPrice > 100) {
+      return res.status(400).json({ message: "Price cannot be more than 100!" });
+    }
+    if (parsedPrice > parsedOriginalPrice) {
+      return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
+    }
 
     // VALIDATE REQUIRED FIELDS
     if (!title_en) {
       return res.status(400).json({ message: "Course title is required!" });
+    }
+    if (title_en.length > 80) {
+      return res.status(400).json({ message: "Course title cannot exceed 80 characters!" });
+    }
+    if (description && description.length > 1500) {
+      return res.status(400).json({ message: "Course description cannot exceed 1500 characters!" });
+    }
+    if (what_you_learn && what_you_learn.length > 600) {
+      return res.status(400).json({ message: "What You Will Learn outcomes cannot exceed 600 characters!" });
     }
 
     // UPLOAD THUMBNAIL TO CLOUDINARY
@@ -142,9 +161,29 @@ const updateCourse = async (req, res) => {
     const { title_en, description, price, what_you_learn, original_price ,category_id, meta_title, meta_keywords, meta_description} =
       req.body;
 
-    // parse to float (falling back to existing course price if fields are not provided in req.body)
     const parsedPrice = price !== undefined ? (price === '' ? 0.00 : parseFloat(price)) : course.price;
     const parsedOriginalPrice = original_price !== undefined ? (original_price === '' ? 0.00 : parseFloat(original_price)) : course.original_price;
+
+    // VALIDATE PRICING
+    if (parsedPrice < 0 || parsedOriginalPrice < 0) {
+      return res.status(400).json({ message: "Price cannot be negative!" });
+    }
+    if (parsedOriginalPrice > 100 || parsedPrice > 100) {
+      return res.status(400).json({ message: "Price cannot be more than 100!" });
+    }
+    if (parsedPrice > parsedOriginalPrice) {
+      return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
+    }
+
+    if (title_en && title_en.length > 80) {
+      return res.status(400).json({ message: "Course title cannot exceed 80 characters!" });
+    }
+    if (description && description.length > 1500) {
+      return res.status(400).json({ message: "Course description cannot exceed 1500 characters!" });
+    }
+    if (what_you_learn && what_you_learn.length > 600) {
+      return res.status(400).json({ message: "What You Will Learn outcomes cannot exceed 600 characters!" });
+    }
 
     // HANDLE THUMBNAIL UPDATE
     let thumbnailUrl = course.thumbnailUrl;
@@ -624,6 +663,17 @@ const submitCourse = async (req, res) => {
 
     if (!course) {
       return res.status(404).json({ message: 'Course not found!' })
+    }
+
+    // VALIDATE REQUIRED FIELDS FOR SUBMISSION
+    if (!course.title_en || !course.title_en.trim()) {
+      return res.status(400).json({ message: "Course Title is required!" });
+    }
+    if (!course.description || !course.description.trim()) {
+      return res.status(400).json({ message: "Course Description is required!" });
+    }
+    if (!course.what_you_learn || !course.what_you_learn.trim()) {
+      return res.status(400).json({ message: "What You Will Learn is required!" });
     }
 
     // VALIDATE THE SECTIONS
@@ -1422,8 +1472,29 @@ const createCourseAsync = async (req, res) => {
       return res.status(400).json({ message: "Course title is required!" });
     }
 
+    if (courseMeta.title_en.length > 80) {
+      return res.status(400).json({ message: "Course title cannot exceed 80 characters!" });
+    }
+    if (courseMeta.description && courseMeta.description.length > 1500) {
+      return res.status(400).json({ message: "Course description cannot exceed 1500 characters!" });
+    }
+    if (courseMeta.what_you_learn && courseMeta.what_you_learn.length > 600) {
+      return res.status(400).json({ message: "What You Will Learn outcomes cannot exceed 600 characters!" });
+    }
+
     const parsedPrice = courseMeta.price ? parseFloat(courseMeta.price) : 0;
     const parsedOriginalPrice = courseMeta.original_price ? parseFloat(courseMeta.original_price) : 0;
+
+    // VALIDATE PRICING
+    if (parsedPrice < 0 || parsedOriginalPrice < 0) {
+      return res.status(400).json({ message: "Price cannot be negative!" });
+    }
+    if (parsedOriginalPrice > 100 || parsedPrice > 100) {
+      return res.status(400).json({ message: "Price cannot be more than 100!" });
+    }
+    if (parsedPrice > parsedOriginalPrice) {
+      return res.status(400).json({ message: "Discounted price cannot be greater than the original price!" });
+    }
 
     // ── Create Course in DB (no files yet — thumbnail/video URLs come later) ─
     const course = await courses.create({
