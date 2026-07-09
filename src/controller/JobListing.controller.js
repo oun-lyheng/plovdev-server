@@ -4,6 +4,144 @@ const AppError = require('../utils/appError');
 const cloudinary = require('../config/cloudinary');
 const { uploadBufferImageToCloudinary } = require('../utils/uploadToCloudinary');
 
+const validateJobData = (data) => {
+    const errors = {};
+    const {
+        title,
+        company_name,
+        location,
+        experience,
+        salary_min,
+        salary_max,
+        open_positions,
+        skills,
+        description,
+        contact_email,
+        apply,
+        expires_at,
+        company_logo
+    } = data;
+
+    if (!company_logo || !company_logo.trim()) {
+        errors.company_logo = 'Company logo is required';
+    }
+
+    if (!title || !title.trim()) {
+        errors.title = 'Job title is required';
+    } else if (title.trim().length < 5 || title.trim().length > 100) {
+        errors.title = 'Job title must be between 5 and 100 characters';
+    }
+
+    if (!company_name || !company_name.trim()) {
+        errors.company_name = 'Company name is required';
+    } else if (company_name.trim().length < 2 || company_name.trim().length > 100) {
+        errors.company_name = 'Company name must be between 2 and 100 characters';
+    }
+
+    if (!location || !location.trim()) {
+        errors.location = 'Location is required';
+    } else if (location.trim().length < 5 || location.trim().length > 150) {
+        errors.location = 'Location must be between 5 and 150 characters';
+    }
+
+    if (!experience || !experience.trim()) {
+        errors.experience = 'Experience level is required';
+    } else if (experience.trim().length > 50) {
+        errors.experience = 'Experience level must not exceed 50 characters';
+    }
+
+    if (salary_min === undefined || salary_min === null || salary_min === '') {
+        errors.salary_min = 'Minimum salary is required';
+    } else {
+        const minVal = parseFloat(salary_min);
+        if (isNaN(minVal) || minVal < 0 || salary_min.toString().includes('-')) {
+            errors.salary_min = 'Minimum salary must be a positive number';
+        } else if (minVal > 100000) {
+            errors.salary_min = 'Minimum salary cannot exceed $100,000';
+        }
+    }
+
+    if (salary_max === undefined || salary_max === null || salary_max === '') {
+        errors.salary_max = 'Maximum salary is required';
+    } else {
+        const maxVal = parseFloat(salary_max);
+        if (isNaN(maxVal) || maxVal < 0 || salary_max.toString().includes('-')) {
+            errors.salary_max = 'Maximum salary must be a positive number';
+        } else if (maxVal > 100000) {
+            errors.salary_max = 'Maximum salary cannot exceed $100,000';
+        }
+    }
+
+    if (!errors.salary_min && !errors.salary_max &&
+        salary_min !== undefined && salary_min !== null && salary_min !== '' &&
+        salary_max !== undefined && salary_max !== null && salary_max !== '') {
+        const minVal = parseFloat(salary_min);
+        const maxVal = parseFloat(salary_max);
+        if (!isNaN(minVal) && !isNaN(maxVal) && minVal > maxVal) {
+            errors.salary_max = 'Maximum salary cannot be less than minimum salary';
+        }
+    }
+
+    if (open_positions === undefined || open_positions === null || open_positions === '') {
+        errors.open_positions = 'Open positions is required';
+    } else {
+        const positions = parseInt(open_positions);
+        if (isNaN(positions) || positions < 1 || positions > 1000) {
+            errors.open_positions = 'Open positions must be between 1 and 1000';
+        }
+    }
+
+    if (!skills || !Array.isArray(skills) || skills.length === 0) {
+        errors.skills = 'At least 1 required skill is required';
+    } else if (skills.length > 20) {
+        errors.skills = 'You cannot have more than 20 skill tags';
+    } else if (skills.some(s => typeof s !== 'string' || s.length > 50)) {
+        errors.skills = 'Each skill tag must not exceed 50 characters';
+    }
+
+    if (!description || !description.trim()) {
+        errors.description = 'Job description is required';
+    } else if (description.trim().length < 50 || description.trim().length > 5000) {
+        errors.description = 'Job description must be between 50 and 5000 characters';
+    }
+
+    if (!contact_email || !contact_email.trim()) {
+        errors.contact_email = 'HR contact email is required';
+    } else {
+        const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+        if (!emailRegex.test(contact_email.trim())) {
+            errors.contact_email = 'Please enter a valid email address';
+        }
+    }
+
+    if (apply && apply.trim()) {
+        const urlStr = apply.trim();
+        if (!urlStr.startsWith('http://') && !urlStr.startsWith('https://')) {
+            errors.apply = 'Apply link must start with http:// or https://';
+        } else {
+            try {
+                new URL(urlStr);
+            } catch (e) {
+                errors.apply = 'Please enter a valid URL';
+            }
+        }
+    }
+
+    if (!expires_at) {
+        errors.expires_at = 'Application deadline is required';
+    } else {
+        const deadline = new Date(expires_at);
+        const today = new Date();
+        today.setHours(0, 0, 0, 0);
+        if (deadline <= today) {
+            errors.expires_at = 'Application deadline must be a future date';
+        }
+    }
+
+    return errors;
+};
+
+
 // GET /api/v1/jobs (Public route for students/guests)
 const getJobListings = async (req, res) => {
     const { page = 1, limit = 10, search, location, emp_type } = req.query;
@@ -88,6 +226,19 @@ const createJobListing = async (req, res) => {
     try {
         const userId = req.user?.id;
 
+        // Check for draft job limit
+        if (req.body.status === 'draft') {
+            const maxDraftJobs = isNaN(parseInt(process.env.MAX_DRAFT_JOBS)) ? 20 : parseInt(process.env.MAX_DRAFT_JOBS);
+            const draftJobsCount = await JobListing.count({
+                where: { userId, status: 'draft' }
+            });
+            if (draftJobsCount >= maxDraftJobs) {
+                return res.status(400).json({
+                    message: `You have reached the maximum limit of ${maxDraftJobs} job drafts. Please delete or publish existing drafts before saving a new one.`
+                });
+            }
+        }
+
         // Check for pending job limit (admins bypass this check, and drafts bypass this check)
         if (req.user?.role !== 'admin' && req.body.status !== 'draft') {
             const maxPendingJobs = isNaN(parseInt(process.env.MAX_PENDING_JOBS)) ? 10 : parseInt(process.env.MAX_PENDING_JOBS);
@@ -122,8 +273,15 @@ const createJobListing = async (req, res) => {
         } = req.body;
 
         // Validation - bypass for drafts
-        if (status !== 'draft' && (!title || !company_name)) {
-            throw new AppError('Job title and company name are required', 400);
+        if (status !== 'draft') {
+            const validationErrors = validateJobData(req.body);
+            if (Object.keys(validationErrors).length > 0) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: 'Validation failed',
+                    errors: validationErrors
+                });
+            }
         }
 
         let uploadedLogoUrl = company_logo || '';
@@ -296,6 +454,19 @@ const updateRecruiterJob = async (req, res) => {
             }
         }
 
+        // If transitioning from non-draft status to draft status, check the draft quota limit
+        if (targetStatus === 'draft' && job.status !== 'draft') {
+            const maxDraftJobs = isNaN(parseInt(process.env.MAX_DRAFT_JOBS)) ? 20 : parseInt(process.env.MAX_DRAFT_JOBS);
+            const draftJobsCount = await JobListing.count({
+                where: { userId: req.user.id, status: 'draft' }
+            });
+            if (draftJobsCount >= maxDraftJobs) {
+                return res.status(400).json({
+                    message: `You have reached the maximum limit of ${maxDraftJobs} job drafts. Please delete or publish existing drafts before saving this job as a draft.`
+                });
+            }
+        }
+
         // Prepare updated data
         const updatedData = {
             company_name: company_name !== undefined 
@@ -318,6 +489,17 @@ const updateRecruiterJob = async (req, res) => {
             expires_at: expires_at !== undefined ? (expires_at ? new Date(expires_at) : null) : job.expires_at,
             status: targetStatus
         };
+
+        if (targetStatus !== 'draft') {
+            const validationErrors = validateJobData(updatedData);
+            if (Object.keys(validationErrors).length > 0) {
+                return res.status(400).json({
+                    status: 'error',
+                    message: 'Validation failed',
+                    errors: validationErrors
+                });
+            }
+        }
 
         await job.update(updatedData);
 
@@ -375,6 +557,10 @@ const applyToJob = async (req, res) => {
         const job = await JobListing.findByPk(jobId);
         if (!job) {
             throw new AppError('Job listing not found', 404);
+        }
+
+        if (Number(job.userId) === Number(req.user.id)) {
+            throw new AppError('You cannot apply to your own job listing', 400);
         }
 
         // Optional: Check if already applied
@@ -585,5 +771,6 @@ module.exports = {
     getRecruiterJobApplications,
     updateApplicationStatus,
     getAppliedJobIds,
-    createJobCloseFeedback
+    createJobCloseFeedback,
+    validateJobData
 };
