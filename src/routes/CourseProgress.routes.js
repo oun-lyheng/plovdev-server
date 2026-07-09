@@ -34,6 +34,7 @@ router.patch(
   toggleQuizCompletion
 );
 // Get all completed quiz sections for the authenticated user in a course
+// Get all completed quizzes for the authenticated user in a course
 router.get(
   '/courses/:courseId/progress/quizzes',
   /* #swagger.tags = ['Course Progress'] */ authenticateToken,
