@@ -114,9 +114,7 @@ const validateJobData = (data) => {
         }
     }
 
-    if (!apply || !apply.trim()) {
-        errors.apply = 'Apply link / external link is required';
-    } else {
+    if (apply && apply.trim()) {
         const urlStr = apply.trim();
         if (!urlStr.startsWith('http://') && !urlStr.startsWith('https://')) {
             errors.apply = 'Apply link must start with http:// or https://';
