@@ -37,10 +37,10 @@ const createLesson = async (req, res) => {
       const result = await uploadVideoToCloudinary(fileData, {
         folder: 'plovdev/videos',
         resource_type: 'video',
-        transformation: [
-          { quality: "auto:best" },      // Prioritizes text readability and visual fidelity
-          { fetch_format: "auto" }       // Changes format automatically to whatever is fastest for the user's browser 
-        ]
+        eager: [
+          { streaming_profile: "auto", format: "m3u8" }
+        ],
+        eager_async: true
       });
       videoUrl = result.secure_url;
       videoPublicId = result.public_id;
@@ -123,11 +123,11 @@ const updateLesson = async (req, res) => {
       const fileData = req.file.path || req.file.buffer;
       const result = await uploadVideoToCloudinary(fileData, {
         folder: 'plovdev/videos',
-        resource_type: 'video' ,
-        transformation: [
-          { quality: "auto:best" },      // Prioritizes text readability and visual fidelity
-          { fetch_format: "auto" }       // Changes format automatically to whatever is fastest for the user's browser
-       ]
+        resource_type: 'video',
+        eager: [
+          { streaming_profile: "auto", format: "m3u8" }
+        ],
+        eager_async: true
       });
       videoUrl = result.secure_url;
       videoPublicId = result.public_id;
