@@ -544,7 +544,21 @@ const getTeacherQuestions = async (req, res) => {
       {
         model: QaReply,
         as: 'replies',
-        attributes: ['id']
+        attributes: ['id', 'postId', 'body', 'userId', 'createdAt'],
+        include: [
+          {
+            model: Users,
+            as: 'user',
+            attributes: ['id', 'fullName', 'role'],
+            include: [
+              {
+                model: user_profiles,
+                as: 'userProfile',
+                attributes: ['profileUrl']
+              }
+            ]
+          }
+        ]
       }
     ],
     order: [['createdAt', 'DESC']]
@@ -564,6 +578,18 @@ const getTeacherQuestions = async (req, res) => {
       is_answered: post.is_answered,
       createdAt: post.createdAt,
       repliesCount: post.replies ? post.replies.length : 0,
+      replies: (post.replies || []).map(r => ({
+        id: r.id,
+        postId: r.postId,
+        body: r.body,
+        createdAt: r.createdAt,
+        user: {
+          id: r.user?.id,
+          fullName: r.user?.fullName || 'Anonymous',
+          role: r.user?.role || 'student',
+          profileUrl: r.user?.userProfile?.profileUrl || null
+        }
+      })),
       student: {
         id: studentUser.id,
         fullName: studentUser.fullName || 'Anonymous',
