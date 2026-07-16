@@ -92,10 +92,10 @@ async function processUploadJob(jobId, userId, courseId, thumbnailBuffer, videoT
         const result = await uploadVideoToCloudinary(task.filePath, {
           folder: "plovdev/videos",
           resource_type: "video",
-          transformation: [
-            { quality: "auto:best" },
-            { fetch_format: "auto" },
+          eager: [
+            { streaming_profile: "auto", format: "m3u8" }
           ],
+          eager_async: true
         });
 
         await lessons.update(
