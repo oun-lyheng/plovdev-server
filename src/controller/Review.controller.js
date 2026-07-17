@@ -81,6 +81,35 @@ const createReview = async (req, res) => {
       ]
     });
 
+    // Notify course teacher about the new review
+    if (course.teacherId && String(course.teacherId) !== String(userId)) {
+      try {
+        const { admin_notifications } = require("../models");
+        const student = await Users.findByPk(userId, { attributes: ["id", "fullName", "userName"] });
+        const studentName = student ? student.fullName || student.userName || "A student" : "A student";
+        const stars = "★".repeat(ratingNum) + "☆".repeat(5 - ratingNum);
+
+        const notification = await admin_notifications.create({
+          title: "New Course Review",
+          message: `${studentName} left a ${ratingNum}-star review on "${course.title_en || course.title_kh || "your course"}" ${stars}`,
+          is_read: false,
+          userId,
+          courseId,
+          recipientId: course.teacherId
+        });
+
+        const populatedNotification = await admin_notifications.findOne({
+          where: { id: notification.id },
+          include: [{ model: Users, as: "user", attributes: { exclude: ["password"] } }]
+        });
+
+        const { sendUserNotification } = require("../utils/socket");
+        sendUserNotification(course.teacherId, populatedNotification);
+      } catch (notifErr) {
+        console.error("Failed to send review notification:", notifErr.message);
+      }
+    }
+
     // Return the formatted review object directly
     res.status(201).json(formatReview(completeReview));
   } catch (error) {
