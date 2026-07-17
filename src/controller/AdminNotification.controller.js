@@ -3,7 +3,25 @@ const AppError = require("../utils/appError");
 
 // GET ALL NOTIFICATIONS
 const getNotifications = async (req, res) => {
+    const { Op } = require("sequelize");
+    const whereClause = {};
+    if (req.user.role === 'admin') {
+        whereClause[Op.or] = [
+            { recipientId: req.user.id },
+            {
+                recipientId: null,
+                [Op.or]: [
+                    { courseId: null },
+                    { '$course.teacherId$': { [Op.ne]: req.user.id } }
+                ]
+            }
+        ];
+    } else {
+        whereClause.recipientId = req.user.id;
+    }
+
     const notifications = await admin_notifications.findAll({
+        where: whereClause,
         include: [
             {
                 model: Users,
@@ -13,7 +31,7 @@ const getNotifications = async (req, res) => {
             {
                 model: courses,
                 as: "course",
-                attributes: ["id", "title_en", "price"]
+                attributes: ["id", "title_en", "price", "teacherId"]
             }
         ],
         order: [["createdAt", "DESC"]]
@@ -36,6 +54,16 @@ const markAsRead = async (req, res) => {
         throw new AppError("Notification not found", 404);
     }
 
+    if (req.user.role === 'admin') {
+        if (notification.recipientId !== null && notification.recipientId !== req.user.id) {
+            throw new AppError("Forbidden: You do not have permission to modify this notification", 403);
+        }
+    } else {
+        if (notification.recipientId !== req.user.id) {
+            throw new AppError("Forbidden: You do not have permission to modify this notification", 403);
+        }
+    }
+
     await notification.update({ is_read: true });
 
     const updatedNotification = await admin_notifications.findOne({
@@ -49,7 +77,7 @@ const markAsRead = async (req, res) => {
             {
                 model: courses,
                 as: "course",
-                attributes: ["id", "title_en", "price"]
+                attributes: ["id", "title_en", "price", "teacherId"]
             }
         ]
     });
@@ -63,10 +91,42 @@ const markAsRead = async (req, res) => {
 
 // MARK ALL NOTIFICATIONS AS READ
 const markAllAsRead = async (req, res) => {
-    await admin_notifications.update(
-        { is_read: true },
-        { where: { is_read: false } }
-    );
+    const { Op } = require("sequelize");
+    const whereClause = { is_read: false };
+    if (req.user.role === 'admin') {
+        whereClause[Op.or] = [
+            { recipientId: req.user.id },
+            {
+                recipientId: null,
+                [Op.or]: [
+                    { courseId: null },
+                    { '$course.teacherId$': { [Op.ne]: req.user.id } }
+                ]
+            }
+        ];
+    } else {
+        whereClause.recipientId = req.user.id;
+    }
+
+    const notificationsToMark = await admin_notifications.findAll({
+        where: whereClause,
+        include: req.user.role === 'admin' ? [
+            {
+                model: courses,
+                as: "course",
+                attributes: ["id", "teacherId"]
+            }
+        ] : [],
+        attributes: ["id"]
+    });
+
+    const ids = notificationsToMark.map(n => n.id);
+    if (ids.length > 0) {
+        await admin_notifications.update(
+            { is_read: true },
+            { where: { id: { [Op.in]: ids } } }
+        );
+    }
 
     res.status(200).json({
         status: "success",

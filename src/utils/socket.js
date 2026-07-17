@@ -110,6 +110,9 @@ const initSocket = (server) => {
     const userId = Number(socket.userId); // Coerce to Number
     console.log(`Socket connected for user ${userId} (role: ${socket.userRole}, socketId: ${socket.id})`);
 
+    // Join user-specific room for targeted notifications
+    socket.join("user_" + userId);
+
     // Track user socket
     const isFirstConnectionLocally = !onlineUsers.has(userId);
     if (isFirstConnectionLocally) {
@@ -219,6 +222,12 @@ const sendAdminNotification = (notification) => {
   }
 };
 
+const sendUserNotification = (userId, notification) => {
+  if (ioInstance) {
+    ioInstance.to("user_" + userId).emit("new_user_notification", notification);
+  }
+};
+
 // Graceful cleanup of this process's online user key on shutdown
 const cleanupRedisServerKey = async () => {
   if (pubClient) {
@@ -245,5 +254,6 @@ module.exports = {
   initSocket,
   getOnlineUsers,
   isUserOnline,
-  sendAdminNotification
+  sendAdminNotification,
+  sendUserNotification
 };

@@ -26,6 +26,72 @@ const parseAbaDate = (dateStr) => {
     return new Date();
 };
 
+// Helper to create and send real-time notifications to both Admin and Teacher on course enrollment
+const handleEnrollmentNotifications = async (studentId, courseId, user, course, transaction) => {
+    try {
+        const studentName = user?.fullName || "A student";
+        
+        // 1. Create Admin Notification
+        const adminNotification = await admin_notifications.create({
+            title: "New Student Enrollment",
+            message: `${studentName} has enrolled in the course "${course?.title_en || "Course"}"`,
+            is_read: false,
+            userId: studentId,
+            courseId: courseId
+        }, { transaction });
+
+        // 2. Create Teacher Notification if exists
+        let teacherNotification = null;
+        if (course && course.teacherId) {
+            teacherNotification = await admin_notifications.create({
+                title: "New Student Enrollment",
+                message: `${studentName} has enrolled in your course "${course?.title_en || "Course"}"`,
+                is_read: false,
+                userId: studentId,
+                courseId: courseId,
+                recipientId: course.teacherId
+            }, { transaction });
+        }
+
+        // Send notifications in background after transaction commits
+        setImmediate(async () => {
+            try {
+                const { sendAdminNotification, sendUserNotification } = require("../utils/socket");
+                
+                // Fetch & populate admin notification
+                const populatedAdmin = await admin_notifications.findOne({
+                    where: { id: adminNotification.id },
+                    include: [
+                        { model: Users, as: "user", attributes: { exclude: ["password"] } },
+                        { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
+                    ]
+                });
+                if (populatedAdmin) {
+                    sendAdminNotification(populatedAdmin);
+                }
+
+                // Fetch & populate teacher notification
+                if (teacherNotification && course.teacherId) {
+                    const populatedTeacher = await admin_notifications.findOne({
+                        where: { id: teacherNotification.id },
+                        include: [
+                            { model: Users, as: "user", attributes: { exclude: ["password"] } },
+                            { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
+                        ]
+                    });
+                    if (populatedTeacher) {
+                        sendUserNotification(course.teacherId, populatedTeacher);
+                    }
+                }
+            } catch (socketErr) {
+                console.error("Failed to emit payment notification socket event:", socketErr.message);
+            }
+        });
+    } catch (notifErr) {
+        console.error("Failed to create enrollment notifications:", notifErr.message);
+    }
+};
+
 // CREATE PAYMENT
 const createPayment = async (req, res) => {
     try {
@@ -425,13 +491,7 @@ const  checkoutTransactions = async (req, res) => {
                                 const user = await Users.findByPk(finalUserId, { transaction });
                                 const course = await courses.findByPk(finalCourseId, { transaction });
 
-                                await admin_notifications.create({
-                                    title: "New Student Enrollment",
-                                    message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
-                                    is_read: false,
-                                    userId: finalUserId,
-                                    courseId: finalCourseId
-                                }, { transaction });
+                                await handleEnrollmentNotifications(finalUserId, finalCourseId, user, course, transaction);
 
                                 if (user && user.email) {
                                     try {
@@ -504,13 +564,7 @@ const  checkoutTransactions = async (req, res) => {
                             const user = await Users.findByPk(payment.userId, { transaction });
                             const course = await courses.findByPk(payment.courseId, { transaction });
 
-                            await admin_notifications.create({
-                                title: "New Student Enrollment",
-                                message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
-                                is_read: false,
-                                userId: payment.userId,
-                                courseId: payment.courseId
-                            }, { transaction });
+                            await handleEnrollmentNotifications(payment.userId, payment.courseId, user, course, transaction);
 
                             if (user && user.email) {
                                 try {
@@ -663,14 +717,7 @@ const  checkoutTransactions = async (req, res) => {
                     const user = await Users.findByPk(payment.userId, { transaction });
                     const course = await courses.findByPk(payment.courseId, { transaction });
 
-                    const notification = await admin_notifications.create({
-                        title: "New Student Enrollment",
-                        message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
-                        is_read: false,
-                        userId: payment.userId,
-                        courseId: payment.courseId
-                    }, { transaction });
-                    notificationId = notification.id;
+                    await handleEnrollmentNotifications(payment.userId, payment.courseId, user, course, transaction);
 
                     // Send email receipt to student
                     if (user && user.email) {
@@ -685,32 +732,6 @@ const  checkoutTransactions = async (req, res) => {
                         }
                     }
                 });
-
-                if (notificationId) {
-                    setImmediate(async () => {
-                        try {
-                            const populatedNotification = await admin_notifications.findOne({
-                                where: { id: notificationId },
-                                include: [
-                                    {
-                                        model: Users,
-                                        as: "user",
-                                        attributes: { exclude: ["password"] }
-                                    },
-                                    {
-                                        model: courses,
-                                        as: "course",
-                                        attributes: ["id", "title_en", "price"]
-                                    }
-                                ]
-                            });
-                            const { sendAdminNotification } = require("../utils/socket");
-                            sendAdminNotification(populatedNotification);
-                        } catch (err) {
-                            console.error("Failed to emit payment notification socket event:", err.message);
-                        }
-                    });
-                }
             }
         }
         else if (paymentStatus === "DECLINED" || paymentStatus === "CANCELLED" || paymentStatusCode === 3 || paymentStatusCode === 7) {
@@ -847,14 +868,7 @@ const handlePaymentWebhook = async (req, res) => {
                     const user = await Users.findByPk(payment.userId, { transaction });
                     const course = await courses.findByPk(payment.courseId, { transaction });
 
-                    const notification = await admin_notifications.create({
-                        title: "New Student Enrollment",
-                        message: `${user?.fullName || "A student"} has enrolled in the course "${course?.title_en || "Course"}"`,
-                        is_read: false,
-                        userId: payment.userId,
-                        courseId: payment.courseId
-                    }, { transaction });
-                    notificationId = notification.id;
+                    await handleEnrollmentNotifications(payment.userId, payment.courseId, user, course, transaction);
 
                     // Send email receipt to student
                     if (user && user.email) {
@@ -869,32 +883,6 @@ const handlePaymentWebhook = async (req, res) => {
                         }
                     }
                 });
-
-                if (notificationId) {
-                    setImmediate(async () => {
-                        try {
-                            const populatedNotification = await admin_notifications.findOne({
-                                where: { id: notificationId },
-                                include: [
-                                    {
-                                        model: Users,
-                                        as: "user",
-                                        attributes: { exclude: ["password"] }
-                                    },
-                                    {
-                                        model: courses,
-                                        as: "course",
-                                        attributes: ["id", "title_en", "price"]
-                                    }
-                                ]
-                            });
-                            const { sendAdminNotification } = require("../utils/socket");
-                            sendAdminNotification(populatedNotification);
-                        } catch (err) {
-                            console.error("Failed to emit payment notification socket event:", err.message);
-                        }
-                    });
-                }
             }
         }
         else if (paymentStatus === "DECLINED" || paymentStatus === "CANCELLED" || paymentStatusCode === 3 || paymentStatusCode === 7) {

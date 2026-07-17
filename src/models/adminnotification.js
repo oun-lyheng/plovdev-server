@@ -14,6 +14,11 @@ module.exports = (sequelize, DataTypes) => {
         foreignKey: 'courseId',
         as: 'course'
       });
+      // A notification can have a specific recipient user
+      this.belongsTo(models.Users, {
+        foreignKey: 'recipientId',
+        as: 'recipient'
+      });
     }
   }
 
@@ -36,6 +41,10 @@ module.exports = (sequelize, DataTypes) => {
       allowNull: false
     },
     courseId: {
+      type: DataTypes.INTEGER,
+      allowNull: true
+    },
+    recipientId: {
       type: DataTypes.INTEGER,
       allowNull: true
     }
