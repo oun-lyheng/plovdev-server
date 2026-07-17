@@ -795,6 +795,43 @@ const replyToQuestion = async (req, res) => {
   // 4. Mark the parent QaPost as answered
   await post.update({ is_answered: true });
 
+  // Create and send real-time system notification if the replier is not the student
+  if (post.userId !== teacherId) {
+    try {
+      const { admin_notifications } = require("../models");
+      const replier = await Users.findByPk(teacherId);
+      const notification = await admin_notifications.create({
+        title: "New Q&A Reply",
+        message: `${replier?.fullName || "Instructor"} replied to your question on ${post.lesson?.title || 'Lesson'}.`,
+        is_read: false,
+        userId: teacherId,
+        courseId: course?.id || null,
+        recipientId: post.userId
+      });
+
+      const populatedNotification = await admin_notifications.findOne({
+        where: { id: notification.id },
+        include: [
+          {
+            model: Users,
+            as: "user",
+            attributes: { exclude: ["password"] }
+          },
+          {
+            model: courses,
+            as: "course",
+            attributes: ["id", "title_en", "price", "teacherId"]
+          }
+        ]
+      });
+
+      const { sendUserNotification } = require("../utils/socket");
+      sendUserNotification(post.userId, populatedNotification);
+    } catch (notifErr) {
+      console.error("Failed to create/send student notification for Q&A reply:", notifErr.message);
+    }
+  }
+
   // Send email notification to student (Q&A creator)
   const student = await Users.findByPk(post.userId);
   if (student && student.email) {

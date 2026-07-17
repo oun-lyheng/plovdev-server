@@ -32,6 +32,11 @@ module.exports = (sequelize, DataTypes) => {
     applicants: DataTypes.INTEGER,
     rejectedAt: DataTypes.DATE,
     publishedAt: DataTypes.DATE,
+    rejected_reason: DataTypes.TEXT,
+    expired_notified: {
+      type: DataTypes.BOOLEAN,
+      defaultValue: false
+    },
     status: {
       type: DataTypes.ENUM("draft", "pending review", "published", "rejected"),
       defaultValue: 'pending review'

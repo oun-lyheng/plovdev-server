@@ -322,10 +322,16 @@ const createJobListing = async (req, res) => {
 
         if (job.status === 'pending review') {
             try {
-                const { admin_notifications, Users } = require('../models');
+                const { admin_notifications, Users, courses, user_profiles } = require('../models');
+                const isInstructor = req.user.role === 'user' && (
+                    await courses.count({ where: { teacherId: req.user.id } }) > 0 ||
+                    await user_profiles.count({ where: { userId: req.user.id, is_verified: true } }) > 0
+                );
+                const roleName = isInstructor ? 'instructor' : (req.user.role === 'admin' ? 'admin' : 'recruiter');
+
                 const adminNotification = await admin_notifications.create({
                     title: "New Job Listing Submitted",
-                    message: `A new job listing "${job.title}" at "${job.company_name}" has been submitted for review by recruiter ${req.user.fullName || req.user.userName || 'Recruiter'}.`,
+                    message: `A new job listing "${job.title}" at "${job.company_name}" has been submitted for review by ${roleName} ${req.user.fullName || req.user.userName || 'User'}.`,
                     is_read: false,
                     userId: req.user.id,
                     courseId: null
@@ -505,10 +511,16 @@ const updateRecruiterJob = async (req, res) => {
 
         if (job.status === 'pending review') {
             try {
-                const { admin_notifications, Users } = require('../models');
+                const { admin_notifications, Users, courses, user_profiles } = require('../models');
+                const isInstructor = req.user.role === 'user' && (
+                    await courses.count({ where: { teacherId: req.user.id } }) > 0 ||
+                    await user_profiles.count({ where: { userId: req.user.id, is_verified: true } }) > 0
+                );
+                const roleName = isInstructor ? 'instructor' : (req.user.role === 'admin' ? 'admin' : 'recruiter');
+
                 const adminNotification = await admin_notifications.create({
                     title: "Job Listing Updated",
-                    message: `The job listing "${job.title}" at "${job.company_name}" has been updated and is pending review.`,
+                    message: `The job listing "${job.title}" at "${job.company_name}" has been updated and is pending review by ${roleName} ${req.user.fullName || req.user.userName || 'User'}.`,
                     is_read: false,
                     userId: req.user.id,
                     courseId: null
@@ -606,6 +618,82 @@ const applyToJob = async (req, res) => {
 
         // Increment applicants count
         await job.increment('applicants');
+
+        // Notify recruiter
+        if (job.userId) {
+            try {
+                const { admin_notifications, Users } = require('../models');
+                const notification = await admin_notifications.create({
+                    title: "New Job Application",
+                    message: `${fullName || "Someone"} has applied to your job listing "${job.title}".`,
+                    is_read: false,
+                    userId: req.user.id,
+                    courseId: null,
+                    recipientId: job.userId
+                });
+
+                const recruiterUser = await Users.findByPk(job.userId);
+                if (recruiterUser && recruiterUser.email) {
+                    try {
+                        const sendEmail = require('../utils/sendEmail');
+                        const subject = `New Job Application for "${job.title}"`;
+                        const html = `
+                            <div style="font-family: sans-serif; max-width: 600px; margin: 0 auto; padding: 20px; border: 1px solid #e2e8f0; border-radius: 12px; background-color: #ffffff;">
+                                <h2 style="color: #0f172a; margin-bottom: 16px; font-size: 20px;">New Job Application</h2>
+                                <p style="color: #475569; font-size: 14px; line-height: 1.5;">
+                                    Hello ${recruiterUser.fullName || 'Recruiter'},
+                                </p>
+                                <p style="color: #475569; font-size: 14px; line-height: 1.5;">
+                                    A candidate named <strong>${fullName}</strong> has applied to your job listing <strong>"${job.title}"</strong>.
+                                </p>
+                                <hr style="border: 0; border-top: 1px solid #e2e8f0; margin: 20px 0;" />
+                                <h3 style="color: #0f172a; font-size: 15px; margin-bottom: 8px;">Applicant Details:</h3>
+                                <table style="width: 100%; border-collapse: collapse; font-size: 14px; color: #475569; margin-bottom: 24px;">
+                                    <tr>
+                                        <td style="padding: 6px 0; font-weight: bold; width: 120px;">Name:</td>
+                                        <td style="padding: 6px 0;">${fullName}</td>
+                                    </tr>
+                                    <tr>
+                                        <td style="padding: 6px 0; font-weight: bold;">Email:</td>
+                                        <td style="padding: 6px 0;">${email}</td>
+                                    </tr>
+                                    <tr>
+                                        <td style="padding: 6px 0; font-weight: bold;">Phone:</td>
+                                        <td style="padding: 6px 0;">${phone}</td>
+                                    </tr>
+                                </table>
+                                <div style="text-align: center;">
+                                    <a href="http://localhost:5173/recruiter/candidates?search=${encodeURIComponent(fullName)}" 
+                                       style="display: inline-block; padding: 10px 24px; background-color: #f59e0b; color: #000000; text-decoration: none; border-radius: 8px; font-weight: bold; font-size: 14px;">
+                                        View Application in Dashboard
+                                    </a>
+                                </div>
+                            </div>
+                        `;
+                        sendEmail(recruiterUser.email, subject, html).catch((emailErr) => {
+                            console.error("Failed to send recruiter notification email:", emailErr.message);
+                        });
+                    } catch (emailLoadErr) {
+                        console.error("Failed to load email utility:", emailLoadErr.message);
+                    }
+                }
+
+                const populatedNotification = await admin_notifications.findOne({
+                    where: { id: notification.id },
+                    include: [
+                        {
+                            model: Users,
+                            as: "user",
+                            attributes: { exclude: ["password"] }
+                        }
+                    ]
+                });
+                const { sendUserNotification } = require("../utils/socket");
+                sendUserNotification(job.userId, populatedNotification);
+            } catch (notifErr) {
+                console.error("Failed to notify recruiter on job application:", notifErr.message);
+            }
+        }
 
         res.status(201).json({
             status: 'success',

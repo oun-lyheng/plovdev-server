@@ -18,6 +18,33 @@ const approveJob = async (req, res) => {
     }
 
     await job.update({ status: 'published', publishedAt: new Date() });
+
+    // Notify recruiter
+    if (job.userId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Job Approved",
+                message: `Your job listing "${job.title}" has been approved and published!`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: null,
+                recipientId: job.userId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(job.userId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify recruiter on job approve:", notifErr.message);
+        }
+    }
+
     res.status(200).json({
         status: 'success',
         message: 'Job approved successfully',
@@ -28,16 +55,99 @@ const approveJob = async (req, res) => {
 // Reject Job Listing
 const rejectJob = async (req, res) => {
     const { id } = req.params;
+    const { reason } = req.body;
+
+    if (!reason) {
+        throw new AppError('Rejection reason is required', 400);
+    }
+
     const job = await JobListing.findByPk(id);
 
     if (!job) {
         throw new AppError('Job not found', 404);
     }
 
-    await job.update({ status: 'rejected', rejectedAt: new Date() });
+    await job.update({ status: 'rejected', rejected_reason: reason, rejectedAt: new Date() });
+
+    // Notify recruiter
+    if (job.userId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Job Rejected",
+                message: `Your job listing "${job.title}" has been rejected. Reason: ${reason}`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: null,
+                recipientId: job.userId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(job.userId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify recruiter on job reject:", notifErr.message);
+        }
+    }
+
     res.status(200).json({
         status: 'success',
         message: 'Job rejected successfully',
+        data: job
+    });
+};
+
+// Request Changes for Job Listing
+const requestChangeJob = async (req, res) => {
+    const { id } = req.params;
+    const { reason } = req.body;
+
+    if (!reason) {
+        throw new AppError('Change request reason is required', 400);
+    }
+
+    const job = await JobListing.findByPk(id);
+
+    if (!job) {
+        throw new AppError('Job not found', 404);
+    }
+
+    await job.update({ status: 'rejected', rejected_reason: `Change Request: ${reason}`, rejectedAt: new Date() });
+
+    // Notify recruiter
+    if (job.userId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Job Change Request",
+                message: `Change requested for your job listing "${job.title}". Feedback: ${reason}`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: null,
+                recipientId: job.userId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(job.userId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify recruiter on job change request:", notifErr.message);
+        }
+    }
+
+    res.status(200).json({
+        status: 'success',
+        message: 'Job change request submitted successfully',
         data: job
     });
 };
@@ -896,6 +1006,32 @@ const approveCourse = async (req, res) => {
 
     await course.update({ status: 'published' });
 
+    // Notify teacher
+    if (course.teacherId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Course Approved",
+                message: `Your course "${course.title_en}" has been approved and published!`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: course.id,
+                recipientId: course.teacherId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(course.teacherId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify teacher on course approve:", notifErr.message);
+        }
+    }
+
     // Create Then Fetch Pattern
     const updatedCourse = await courses.findOne({
         where: { id },
@@ -926,6 +1062,32 @@ const rejectCourse = async (req, res) => {
 
     await course.update({ status: 'rejected', rejected_reason: reason });
 
+    // Notify teacher
+    if (course.teacherId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Course Rejected",
+                message: `Your course "${course.title_en}" has been rejected. Reason: ${reason}`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: course.id,
+                recipientId: course.teacherId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(course.teacherId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify teacher on course reject:", notifErr.message);
+        }
+    }
+
     // Create Then Fetch Pattern
     const updatedCourse = await courses.findOne({
         where: { id },
@@ -955,6 +1117,32 @@ const requestChangeCourse = async (req, res) => {
     }
 
     await course.update({ status: 'rejected', rejected_reason: `Change Request: ${reason}` });
+
+    // Notify teacher
+    if (course.teacherId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Course Change Request",
+                message: `Change requested for your course "${course.title_en}". Feedback: ${reason}`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: course.id,
+                recipientId: course.teacherId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(course.teacherId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify teacher on course change request:", notifErr.message);
+        }
+    }
 
     // Create Then Fetch Pattern
     const updatedCourse = await courses.findOne({
@@ -1118,6 +1306,31 @@ const approvePayout = async (req, res) => {
             getPayoutReceiptEmail(updatedPayout.teacher.fullName, updatedPayout, billingPeriod)
         );
     }
+    // Notify teacher via real-time dashboard notification
+    if (payout.teacherId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Payout Approved",
+                message: `Your payout request for $${finalPayoutAmount} has been approved and processed!`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: null,
+                recipientId: payout.teacherId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(payout.teacherId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify teacher on payout approve:", notifErr.message);
+        }
+    }
 
     res.status(200).json({
         status: 'success',
@@ -1139,6 +1352,32 @@ const rejectPayout = async (req, res) => {
     await payout.update({
         status: 'REJECTED'
     });
+
+    // Notify teacher via real-time dashboard notification
+    if (payout.teacherId) {
+        try {
+            const { admin_notifications } = require('../models');
+            const notification = await admin_notifications.create({
+                title: "Payout Rejected",
+                message: `Your payout request for $${payout.netPayout} has been rejected.`,
+                is_read: false,
+                userId: req.user.id,
+                courseId: null,
+                recipientId: payout.teacherId
+            });
+
+            const populatedNotification = await admin_notifications.findOne({
+                where: { id: notification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } }
+                ]
+            });
+            const { sendUserNotification } = require('../utils/socket');
+            sendUserNotification(payout.teacherId, populatedNotification);
+        } catch (notifErr) {
+            console.error("Failed to notify teacher on payout reject:", notifErr.message);
+        }
+    }
 
     // Create Then Fetch Pattern
     const updatedPayout = await TeacherPayout.findOne({
@@ -1418,6 +1657,7 @@ const getAdminJobs = async (req, res) => {
     // Get stats for top cards matching Image 1/3
     const pendingHRSubmissions = await JobListing.count({ where: { status: 'pending review' } });
     const activePublishedJobs = await JobListing.count({ where: { status: 'published' } });
+    const changeRequests = await JobListing.count({ where: { status: 'rejected' } });
     const totalCompanies = await JobListing.count({
         distinct: true,
         col: 'company_name'
@@ -1446,7 +1686,8 @@ const getAdminJobs = async (req, res) => {
             stats: {
                 pendingHRSubmissions,
                 activePublishedJobs,
-                totalCompanies
+                totalCompanies,
+                changeRequests
             },
             pagination: {
                 total: count,
@@ -1740,6 +1981,7 @@ const purgeCourse = async (req, res) => {
 module.exports = {
     approveJob,
     rejectJob,
+    requestChangeJob,
     getDashboardStats,
     getAdminUsers,
     getAdminUserById,

@@ -11,6 +11,7 @@ const cookieParser = require("cookie-parser")
 const compression = require("compression")
 require("./src/config/passport")
 const { startPayoutCron, runPayoutsCalculationJob } = require('./src/utils/payoutCron');
+const { startJobCron, runExpiredJobsJob } = require('./src/utils/jobCron');
 const http = require('http');
 const { initSocket } = require('./src/utils/socket');
 
@@ -275,6 +276,8 @@ const syncCourseStudentCounts = async () => {
 if (isFirstInstance) {
   startPayoutCron();
   runPayoutsCalculationJob();
+  startJobCron();
+  runExpiredJobsJob();
 } else {
   logger.info(`[Startup] Skipping background crons and startup payout calculation on PM2 instance ${process.env.NODE_APP_INSTANCE}`);
 }

@@ -1101,6 +1101,43 @@ const createQaPost = async (req, res) => {
       ]
     });
 
+    // Create and send real-time system notification to the instructor/teacher
+    if (teacherId && String(teacherId) !== String(userId)) {
+      try {
+        const { admin_notifications } = require("../models");
+        const studentName = newPost.user?.fullName || "A student";
+        const notification = await admin_notifications.create({
+          title: "New Q&A Question",
+          message: `${studentName} asked a question on "${lesson?.title || 'Lesson'}".`,
+          is_read: false,
+          userId: userId,
+          courseId: course?.id || null,
+          recipientId: teacherId
+        });
+
+        const populatedNotification = await admin_notifications.findOne({
+          where: { id: notification.id },
+          include: [
+            {
+              model: Users,
+              as: "user",
+              attributes: { exclude: ["password"] }
+            },
+            {
+              model: courses,
+              as: "course",
+              attributes: ["id", "title_en", "price", "teacherId"]
+            }
+          ]
+        });
+
+        const { sendUserNotification } = require("../utils/socket");
+        sendUserNotification(teacherId, populatedNotification);
+      } catch (notifErr) {
+        console.error("Failed to create/send teacher notification for Q&A post:", notifErr.message);
+      }
+    }
+
     // Emit Socket.io notifications
     if (req.io) {
       // 1. Notify students on same lesson
@@ -1224,8 +1261,44 @@ const createQaReply = async (req, res) => {
       ]
     });
 
-    // Notify the student (post creator) by email if another user (like instructor) replies
+    // Notify the student (post creator) if another user replies
     if (post.userId !== userId) {
+      // 1. Create and send real-time system notification
+      try {
+        const { admin_notifications } = require("../models");
+        const replier = await Users.findByPk(userId);
+        const notification = await admin_notifications.create({
+          title: "New Q&A Reply",
+          message: `${replier?.fullName || "Someone"} replied to your question on ${post.lesson?.title || 'Lesson'}.`,
+          is_read: false,
+          userId: userId,
+          courseId: course?.id || null,
+          recipientId: post.userId
+        });
+
+        const populatedNotification = await admin_notifications.findOne({
+          where: { id: notification.id },
+          include: [
+            {
+              model: Users,
+              as: "user",
+              attributes: { exclude: ["password"] }
+            },
+            {
+              model: courses,
+              as: "course",
+              attributes: ["id", "title_en", "price", "teacherId"]
+            }
+          ]
+        });
+
+        const { sendUserNotification } = require("../utils/socket");
+        sendUserNotification(post.userId, populatedNotification);
+      } catch (notifErr) {
+        console.error("Failed to create/send student notification for Q&A reply:", notifErr.message);
+      }
+
+      // 2. Send email notification
       const student = await Users.findByPk(post.userId);
       if (student && student.email) {
         try {
@@ -1255,6 +1328,44 @@ const createQaReply = async (req, res) => {
         } catch (emailErr) {
           console.error('Failed to send Q&A reply email notification to student:', emailErr.message);
         }
+      }
+    }
+
+    // Notify the course teacher/instructor if the replier is NOT the teacher
+    const teacherId = course?.teacherId;
+    if (teacherId && String(teacherId) !== String(userId) && String(teacherId) !== String(post.userId)) {
+      try {
+        const { admin_notifications } = require("../models");
+        const replier = newReply.user;
+        const notification = await admin_notifications.create({
+          title: "New Q&A Reply",
+          message: `${replier?.fullName || "A student"} replied to a question on "${post.lesson?.title || 'Lesson'}".`,
+          is_read: false,
+          userId: userId,
+          courseId: course?.id || null,
+          recipientId: teacherId
+        });
+
+        const populatedNotification = await admin_notifications.findOne({
+          where: { id: notification.id },
+          include: [
+            {
+              model: Users,
+              as: "user",
+              attributes: { exclude: ["password"] }
+            },
+            {
+              model: courses,
+              as: "course",
+              attributes: ["id", "title_en", "price", "teacherId"]
+            }
+          ]
+        });
+
+        const { sendUserNotification } = require("../utils/socket");
+        sendUserNotification(teacherId, populatedNotification);
+      } catch (notifErr) {
+        console.error("Failed to create/send teacher notification for Q&A reply:", notifErr.message);
       }
     }
 

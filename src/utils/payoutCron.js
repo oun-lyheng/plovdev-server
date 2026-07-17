@@ -93,28 +93,6 @@ const calculatePayoutForPeriod = async (startDate, endDate) => {
                     courseId: courseIds[0]
                 });
 
-                try {
-                    const populatedNotification = await admin_notifications.findOne({
-                        where: { id: adminNotification.id },
-                        include: [
-                            {
-                                model: Users,
-                                as: "user",
-                                attributes: { exclude: ["password"] }
-                            },
-                            {
-                                model: courses,
-                                as: "course",
-                                attributes: ["id", "title_en", "price"]
-                            }
-                        ]
-                    });
-                    const { sendAdminNotification } = require('./socket');
-                    sendAdminNotification(populatedNotification);
-                } catch (err) {
-                    console.error("Failed to emit payout notification socket event:", err.message);
-                }
-
                 // Send email to all admins
                 const admins = await Users.findAll({ where: { role: 'admin' } });
                 for (const admin of admins) {
@@ -130,6 +108,9 @@ const calculatePayoutForPeriod = async (startDate, endDate) => {
                         }
                     }
                 }
+
+                // Return notification ID so the caller can emit it once (avoids duplicate socket events)
+                return adminNotification.id;
             } else if (existingPayout.status === 'PENDING') {
                 // Update the existing PENDING payout with current amounts
                 existingPayout.totalEarned = totalPayments ? parseFloat(totalPayments) : 0.00;
@@ -139,6 +120,7 @@ const calculatePayoutForPeriod = async (startDate, endDate) => {
             }
         }
     }
+    return null; // no new notification created
 };
 
 /**
@@ -154,12 +136,32 @@ const runPayoutsCalculationJob = async () => {
         // 1. Calculate for the previous month
         const prevMonthStart = new Date(year, month - 1, 1, 0, 0, 0, 0);
         const prevMonthEnd = new Date(year, month, 0, 23, 59, 59, 999);
-        await calculatePayoutForPeriod(prevMonthStart, prevMonthEnd);
+        const prevIds = await calculatePayoutForPeriod(prevMonthStart, prevMonthEnd);
 
         // 2. Calculate for the current month (up to current time)
         const currentMonthStart = new Date(year, month, 1, 0, 0, 0, 0);
         const currentMonthEnd = now;
-        await calculatePayoutForPeriod(currentMonthStart, currentMonthEnd);
+        const currIds = await calculatePayoutForPeriod(currentMonthStart, currentMonthEnd);
+
+        // Emit socket events once per unique notification (avoids duplicates in the bell)
+        const notifIds = [...new Set([...(prevIds || []), ...(currIds || [])].filter(Boolean))];
+        if (notifIds.length > 0) {
+            try {
+                const populated = await admin_notifications.findAll({
+                    where: { id: notifIds },
+                    include: [
+                        { model: Users, as: "user", attributes: { exclude: ["password"] } },
+                        { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
+                    ]
+                });
+                const { sendAdminNotification } = require('./socket');
+                for (const notif of populated) {
+                    sendAdminNotification(notif);
+                }
+            } catch (err) {
+                console.error("Failed to emit payout notification socket events:", err.message);
+            }
+        }
 
         console.log('Finished teacher payout generation job.');
     } catch (error) {

@@ -4,6 +4,7 @@ const router = express.Router();
 const {
     approveJob,
     rejectJob,
+    requestChangeJob,
     getDashboardStats,
     getAdminUsers,
     getAdminUserById,
@@ -67,6 +68,7 @@ router.put('/settings', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, u
 // Job Approvals
 router.patch('/jobs/:id/approve', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, approveJob);
 router.patch('/jobs/:id/reject', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, rejectJob);
+router.patch('/jobs/:id/request-change', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, requestChangeJob);
 
 // Course Approvals & Review
 router.get('/courses', /* #swagger.tags = ['Admin'] */ authenticate, isAdmin, getAdminCourses);
