@@ -1111,7 +1111,7 @@ const createQaPost = async (req, res) => {
           message: `${studentName} asked a question on "${lesson?.title || 'Lesson'}".`,
           is_read: false,
           userId: userId,
-          courseId: course?.id || null,
+          courseId: lesson?.section?.course?.id || null,
           recipientId: teacherId
         });
 
