@@ -53,35 +53,39 @@ const handleEnrollmentNotifications = async (studentId, courseId, user, course, 
             }, { transaction });
         }
 
+        // Fetch & populate notifications INSIDE the transaction context to avoid post-commit race conditions
+        const populatedAdmin = await admin_notifications.findOne({
+            where: { id: adminNotification.id },
+            include: [
+                { model: Users, as: "user", attributes: { exclude: ["password"] } },
+                { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
+            ],
+            ...(transaction ? { transaction } : {})
+        });
+
+        let populatedTeacher = null;
+        if (teacherNotification && course.teacherId) {
+            populatedTeacher = await admin_notifications.findOne({
+                where: { id: teacherNotification.id },
+                include: [
+                    { model: Users, as: "user", attributes: { exclude: ["password"] } },
+                    { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
+                ],
+                ...(transaction ? { transaction } : {})
+            });
+        }
+
         // Send notifications in background after transaction commits
-        setImmediate(async () => {
+        setImmediate(() => {
             try {
                 const { sendAdminNotification, sendUserNotification } = require("../utils/socket");
                 
-                // Fetch & populate admin notification
-                const populatedAdmin = await admin_notifications.findOne({
-                    where: { id: adminNotification.id },
-                    include: [
-                        { model: Users, as: "user", attributes: { exclude: ["password"] } },
-                        { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
-                    ]
-                });
                 if (populatedAdmin) {
                     sendAdminNotification(populatedAdmin);
                 }
 
-                // Fetch & populate teacher notification
-                if (teacherNotification && course.teacherId) {
-                    const populatedTeacher = await admin_notifications.findOne({
-                        where: { id: teacherNotification.id },
-                        include: [
-                            { model: Users, as: "user", attributes: { exclude: ["password"] } },
-                            { model: courses, as: "course", attributes: ["id", "title_en", "price"] }
-                        ]
-                    });
-                    if (populatedTeacher) {
-                        sendUserNotification(course.teacherId, populatedTeacher);
-                    }
+                if (populatedTeacher && course.teacherId) {
+                    sendUserNotification(course.teacherId, populatedTeacher);
                 }
             } catch (socketErr) {
                 console.error("Failed to emit payment notification socket event:", socketErr.message);
@@ -211,25 +215,18 @@ const createPayment = async (req, res) => {
                                 });
                             }
 
-                            // Create Admin Notification
-                            const user = await Users.findByPk(payment.userId, { transaction });
+                            // Create Admin & Teacher Notifications (triggers real-time socket events)
+                            const userRecord = await Users.findByPk(payment.userId, { transaction });
                             const courseRecord = await courses.findByPk(payment.courseId, { transaction });
-
-                            await admin_notifications.create({
-                                title: "New Student Enrollment",
-                                message: `${user?.fullName || "A student"} has enrolled in the course "${courseRecord?.title_en || "Course"}"`,
-                                is_read: false,
-                                userId: payment.userId,
-                                courseId: payment.courseId
-                            }, { transaction });
+                            await handleEnrollmentNotifications(payment.userId, payment.courseId, userRecord, courseRecord, transaction);
 
                             // Send email receipt to student
-                            if (user && user.email) {
+                            if (userRecord && userRecord.email) {
                                 try {
                                     await sendEmail(
-                                        user.email,
+                                        userRecord.email,
                                         `PlovDev - Course Purchase Receipt (#PAY-${payment.id})`,
-                                        getStudentPurchaseReceiptEmail(user.fullName, payment, courseRecord)
+                                        getStudentPurchaseReceiptEmail(userRecord.fullName, payment, courseRecord)
                                     );
                                 } catch (emailErr) {
                                     console.error("Failed to send student receipt email:", emailErr.message);
@@ -958,5 +955,6 @@ module.exports = {
     createPayment,
     checkoutTransactions,
     handlePaymentWebhook,
-    createPaymentIntent
+    createPaymentIntent,
+    handleEnrollmentNotifications
 };

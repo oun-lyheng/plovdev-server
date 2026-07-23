@@ -209,6 +209,12 @@ const enrollInCourse = async (req, res) => {
                 where: { id: courseId },
                 transaction
             });
+
+            const userRecord = await Users.findByPk(userId, { transaction });
+            const courseRecord = await courses.findByPk(courseId, { transaction });
+
+            const { handleEnrollmentNotifications } = require("./Payments.controller");
+            await handleEnrollmentNotifications(userId, courseId, userRecord, courseRecord, transaction);
         });
 
         res.status(201).json({
